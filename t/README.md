@@ -44,6 +44,7 @@ cpanm --notest Test::Nginx
 | `013.label_escaping.t` | no original; the original's display escapes nothing either | a `"` in a `server_name` or a unix socket path is escaped in every label that carries it, so one awkward name does not make the whole response unparseable |
 | `014.start_time.t` | no original | `process_start_time_seconds` is reported, unprefixed, as a recent gauge when a zone is configured, and not at all without one |
 | `015.status_codes.t` | no original; the original suite never turns `measure_status_codes` on | listed codes are counted per zone and the rest as `other`; a listed code reads zero before it occurs; `all` prints only codes that occurred; `host="*"` sums the zones; without the directive there is no such family; bad arguments stop nginx from starting |
+| `016.reload_zone.t` | no original | the counters survive a reload that keeps the zone; no worker crashes after a reload that resizes or drops it, nor when a worker is replaced after a reload that failed. Starts nginx itself rather than through Test::Nginx, which expects every reload to succeed |
 
 ## What is not ported, and why
 
