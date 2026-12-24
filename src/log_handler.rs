@@ -90,6 +90,8 @@ impl HttpRequestHandler for VtsLogHandler {
         // for every upstream attempt, so read the clock once.
         let request_time = crate::calculate_request_time(r.start_sec as u64, r.start_msec as u64);
 
+        crate::shm::use_zone(crate::module::shm_zone(r));
+
         record_server_zone(r, request_time);
         record_upstream_and_cache(r, request_time);
 
