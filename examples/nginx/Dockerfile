@@ -3,7 +3,7 @@
 # Multi-stage build of nginx + ngx_vts_rust for the examples stack.
 # Build context is the repository root (see docker-compose.yml).
 
-ARG NGINX_VERSION=1.31.1
+ARG NGINX_VERSION=1.31.11
 
 # ---------- Stage 1: build the Rust cdylib ----------
 FROM rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS rust-build
