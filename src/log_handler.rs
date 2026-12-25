@@ -17,7 +17,7 @@ use ngx::http::{
     Request,
 };
 
-use crate::shm::VTS_MAX_KEY_BYTES;
+use crate::shm::{SharedZone, VTS_MAX_KEY_BYTES};
 
 /// The zone a request is counted against when its `server_name` cannot
 /// be used as a key.
@@ -28,7 +28,7 @@ const DEFAULT_SERVER_ZONE: &str = "_";
 /// here treats those as "no value".
 ///
 /// The length check is the same one the shared table applies in
-/// `shm::record_*`: a longer key is refused there, so recognising it
+/// `SharedZone::record_*`: a longer key is refused there, so recognising it
 /// here lets the caller decide what to do instead of silently dropping
 /// the observation. It also keeps the process-local fallback maps from
 /// growing keys the shared table would never accept.
@@ -90,10 +90,10 @@ impl HttpRequestHandler for VtsLogHandler {
         // for every upstream attempt, so read the clock once.
         let request_time = crate::calculate_request_time(r.start_sec as u64, r.start_msec as u64);
 
-        crate::shm::use_zone(crate::module::shm_zone(r));
+        let zone = crate::module::shared_zone(r);
 
-        record_server_zone(r, request_time);
-        record_upstream_and_cache(r, request_time);
+        record_server_zone(zone, r, request_time);
+        record_upstream_and_cache(zone, r, request_time);
 
         Status::NGX_DECLINED
     }
@@ -104,7 +104,7 @@ impl HttpRequestHandler for VtsLogHandler {
 }
 
 /// Server-zone update, performed for every main request.
-fn record_server_zone(r: &ngx_http_request_t, request_time: u64) {
+fn record_server_zone(zone: Option<SharedZone<'_>>, r: &ngx_http_request_t, request_time: u64) {
     // Key on the matched server block's first `server_name` rather
     // than the raw `Host` header (`r->headers_in.server`): that
     // header is attacker-controlled and has unbounded cardinality,
@@ -131,12 +131,24 @@ fn record_server_zone(r: &ngx_http_request_t, request_time: u64) {
 
     let slot = crate::module::measure_status_codes(r).slot(status);
 
-    crate::track_server_request(server_zone, status, bytes_in, bytes_out, request_time, slot);
+    crate::track_server_request(
+        zone,
+        server_zone,
+        status,
+        bytes_in,
+        bytes_out,
+        request_time,
+        slot,
+    );
 }
 
 /// Upstream and cache updates, performed only when the request went
 /// through the upstream framework.
-fn record_upstream_and_cache(r: &ngx_http_request_t, request_time: u64) {
+fn record_upstream_and_cache(
+    zone: Option<SharedZone<'_>>,
+    r: &ngx_http_request_t,
+    request_time: u64,
+) {
     // SAFETY: `upstream` is either null or owned by this request.
     let Some(u) = (unsafe { r.upstream.as_ref() }) else {
         return;
@@ -178,6 +190,7 @@ fn record_upstream_and_cache(r: &ngx_http_request_t, request_time: u64) {
             };
 
             crate::track_upstream_request(
+                zone,
                 upstream_name,
                 peer,
                 request_time,
@@ -190,7 +203,7 @@ fn record_upstream_and_cache(r: &ngx_http_request_t, request_time: u64) {
     }
 
     #[cfg(ngx_feature = "http_cache")]
-    record_cache(u, r);
+    record_cache(zone, u, r);
 }
 
 /// Record a `$upstream_cache_status` observation.
@@ -209,7 +222,7 @@ fn record_upstream_and_cache(r: &ngx_http_request_t, request_time: u64) {
 /// bytes.
 ///
 #[cfg(ngx_feature = "http_cache")]
-fn record_cache(u: &ngx_http_upstream_t, r: &ngx_http_request_t) {
+fn record_cache(zone: Option<SharedZone<'_>>, u: &ngx_http_upstream_t, r: &ngx_http_request_t) {
     let cache_status = u.cache_status();
     if cache_status == 0 {
         return;
@@ -220,7 +233,8 @@ fn record_cache(u: &ngx_http_upstream_t, r: &ngx_http_request_t) {
     let Some(fc) = (unsafe { r.cache.as_ref().and_then(|c| c.file_cache.as_ref()) }) else {
         return;
     };
-    let Some(zone) = (unsafe { fc.shm_zone.as_ref().and_then(|z| as_key(&z.shm.name)) }) else {
+    let Some(cache_name) = (unsafe { fc.shm_zone.as_ref().and_then(|z| as_key(&z.shm.name)) })
+    else {
         return;
     };
 
@@ -229,7 +243,7 @@ fn record_cache(u: &ngx_http_upstream_t, r: &ngx_http_request_t) {
     // SAFETY: `sh` lives in the shared zone for the life of the cycle.
     let used_size = unsafe { fc.sh.as_ref() }.map_or(0, |sh| to_u64(sh.size) * bsize);
 
-    crate::track_cache_status(zone, cache_status as u8, max_size, used_size);
+    crate::track_cache_status(zone, cache_name, cache_status as u8, max_size, used_size);
 }
 
 /// Register the LOG_PHASE handler.  Must be called from the module's
