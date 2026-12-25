@@ -13,8 +13,9 @@
 //! space.
 //!
 //! When no `vts_zone` is configured (e.g. during unit tests, or when the
-//! user just hasn't declared one yet) the higher-level FFI transparently
-//! falls back to the process-local `VTS_MANAGER` defined in `lib.rs`.
+//! user just hasn't declared one yet) there is no [`SharedZone`] to pass
+//! around, and the callers in `lib.rs` use the process-local `VTS_MANAGER`
+//! defined there.
 
 #[cfg(not(test))]
 use ngx::allocator::allocate;
@@ -24,9 +25,6 @@ use ngx::ffi::*;
 use ngx::sync::RwLock;
 use std::collections::HashMap;
 use std::os::raw::c_void;
-#[cfg(not(test))]
-use std::ptr::NonNull;
-use std::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::cache_stats::{CacheZoneStats, VtsCacheStats};
 use crate::stats::{VtsRequestTimes, VtsResponseStats, VtsServerStats};
@@ -395,31 +393,27 @@ pub struct VtsShared {
     pub start_time: u64,
 }
 
-/// The `vts_zone` of the request being handled, set by [`use_zone`].  Null
-/// when its configuration has none, in which case the higher-level FFI
-/// falls back to the process-local manager.
-static VTS_ZONE: AtomicPtr<ngx_shm_zone_t> = AtomicPtr::new(std::ptr::null_mut());
-
-/// Selects the zone that the rest of this module reads and writes.  Both
-/// handlers call it first, with the zone their request's configuration
-/// names.
+/// The `vts_zone` of one request's configuration, with the state in it.
 ///
-/// The zone is not remembered when it is initialized, because that can
-/// outlive it: nginx unmaps a zone when a reload drops it, and also when
-/// the reload that made it fails, and a worker forked by the master later
-/// would inherit the pointer.
+/// It is borrowed from the request, so it cannot be kept for a later one.
+/// The memory can be gone by then: nginx unmaps a zone when a reload drops
+/// it, and also when the reload that made it fails.
 #[cfg(not(test))]
-pub fn use_zone(zone: Option<NonNull<ngx_shm_zone_t>>) {
-    let ptr = zone.map_or(std::ptr::null_mut(), NonNull::as_ptr);
-    VTS_ZONE.store(ptr, Ordering::Relaxed);
+#[derive(Clone, Copy)]
+pub struct SharedZone<'r> {
+    zone: &'r ngx_shm_zone_t,
+    shared: &'r VtsShared,
 }
 
-/// True when a shared zone has been configured and recording will write
-/// into it.
+/// Unit tests have no nginx to map a zone, so there this type has no values:
+/// callers can only pass `None`, and take their process-local path.  That
+/// keeps the slab allocator and `ngx::sync::RwLock` out of the test binary.
 #[cfg(test)]
-pub fn is_configured() -> bool {
-    !VTS_ZONE.load(Ordering::Relaxed).is_null()
-}
+#[derive(Clone, Copy)]
+pub struct SharedZone<'r>(
+    std::convert::Infallible,
+    std::marker::PhantomData<&'r VtsShared>,
+);
 
 /// What the shared zone is holding.
 ///
@@ -439,253 +433,247 @@ pub struct ShmInfo {
     pub used_node: u64,
 }
 
-/// Reads the zone's usage, or `None` when no `vts_zone` is configured.
 #[cfg(not(test))]
-pub fn shm_info() -> Option<ShmInfo> {
-    let shm = &zone()?.shm;
-
-    // SAFETY: nginx puts the slab pool at the start of every zone, and it is
-    // valid for as long as the zone is mapped.
-    let pfree = unsafe { (*shm.addr.cast::<ngx_slab_pool_t>()).pfree } as u64;
-    // SAFETY: nginx sets ngx_pagesize during startup and never changes it.
-    let pagesize = unsafe { ngx_pagesize } as u64;
-
-    let shared = shared()?;
-    let used_node = shared.servers.read().iter().count()
-        + shared.upstreams.read().iter().count()
-        + shared.caches.read().iter().count()
-        + shared.status_codes.read().iter().count();
-
-    Some(ShmInfo {
-        max_size: shm.size as u64,
-        free_size: pfree * pagesize,
-        used_node: used_node as u64,
-    })
-}
-
-#[cfg(test)]
-pub fn shm_info() -> Option<ShmInfo> {
-    None
-}
-
-/// When the zone's counters started from zero, or `None` when no
-/// `vts_zone` is configured.
-#[cfg(not(test))]
-pub fn start_time() -> Option<u64> {
-    shared().map(|s| s.start_time)
-}
-
-#[cfg(test)]
-pub fn start_time() -> Option<u64> {
-    None
-}
-
-/// The zone [`use_zone`] selected.
-#[cfg(not(test))]
-fn zone() -> Option<&'static ngx_shm_zone_t> {
-    // SAFETY: the zone belongs to the cycle of the request being handled,
-    // which outlives the request.
-    unsafe { VTS_ZONE.load(Ordering::Relaxed).as_ref() }
-}
-
-#[cfg(not(test))]
-fn shared() -> Option<&'static VtsShared> {
-    // SAFETY: nginx serves requests only after `vts_init_shm_zone` has
-    // succeeded for every zone of the cycle, and that leaves the shared
-    // state in `data`.
-    unsafe { zone()?.data.cast::<VtsShared>().as_ref() }
-}
-
-/// Record one server-zone request into shared memory, and with `slot` its
-/// status code as well.  Returns `false` when no `vts_zone` is configured
-/// so the caller can fall back to a process-local store.  Oversized keys
-/// (> `VTS_MAX_KEY_BYTES`) and out-of-memory inserts are silently dropped
-/// while reporting `true` (the shared path *is* configured; we just don't
-/// have room for this specific key).
-///
-/// The status code is counted while the server entry is still locked, and
-/// [`snapshot_servers`] holds both locks too, so a scrape never sees a
-/// request in one map and not yet in the other.  The lock order, servers
-/// then status codes, is the same in both.
-#[cfg(not(test))]
-pub fn record_server(
-    name: &str,
-    status: u16,
-    bytes_in: u64,
-    bytes_out: u64,
-    request_time: u64,
-    slot: Option<StatusCodeSlot>,
-) -> bool {
-    let Some(shared) = shared() else {
-        return false;
-    };
-    if name.is_empty() || name.len() > VTS_MAX_KEY_BYTES {
-        return true;
+impl<'r> SharedZone<'r> {
+    /// `None` when the zone holds no state.
+    ///
+    /// # Safety
+    ///
+    /// `zone` must have been initialized by [`vts_init_shm_zone`], which is
+    /// what makes its `data` a `VtsShared`; until then `data` is the main
+    /// configuration.  It must stay mapped for `'r`.
+    pub unsafe fn from_shm_zone(zone: &'r ngx_shm_zone_t) -> Option<Self> {
+        let shared = zone.data.cast::<VtsShared>().as_ref()?;
+        Some(Self { zone, shared })
     }
 
-    let key_bytes = name.as_bytes();
-    let mut guard = shared.servers.write();
+    /// Reads the zone's usage.
+    pub fn info(self) -> ShmInfo {
+        let shm = &self.zone.shm;
 
-    if let Some(entry) = guard.get_mut(key_bytes) {
-        entry.update(status, bytes_in, bytes_out, request_time);
-    } else {
-        let alloc = guard.allocator().clone();
-        let Ok(key) = NgxString::try_from_bytes_in(key_bytes, alloc) else {
-            return true;
-        };
-        let mut counters = ServerCounters::new();
-        counters.update(status, bytes_in, bytes_out, request_time);
-        if guard.try_insert(key, counters).is_err() {
-            return true;
+        // SAFETY: nginx puts the slab pool at the start of every zone, and it
+        // is valid for as long as the zone is mapped.
+        let pfree = unsafe { (*shm.addr.cast::<ngx_slab_pool_t>()).pfree } as u64;
+        // SAFETY: nginx sets ngx_pagesize during startup and never changes it.
+        let pagesize = unsafe { ngx_pagesize } as u64;
+
+        let used_node = self.shared.servers.read().iter().count()
+            + self.shared.upstreams.read().iter().count()
+            + self.shared.caches.read().iter().count()
+            + self.shared.status_codes.read().iter().count();
+
+        ShmInfo {
+            max_size: shm.size as u64,
+            free_size: pfree * pagesize,
+            used_node: used_node as u64,
         }
     }
 
-    if let Some(slot) = slot {
-        record_status_code(shared, name, slot);
-    }
-    true
-}
-
-/// Count one request against a status code of its server zone.  Called
-/// by [`record_server`] with the server entry locked.
-#[cfg(not(test))]
-fn record_status_code(shared: &VtsShared, name: &str, slot: StatusCodeSlot) {
-    let composite = upstream_key_bytes(name, &slot.label());
-    let mut guard = shared.status_codes.write();
-
-    if let Some(count) = guard.get_mut(composite.as_slice()) {
-        *count += 1;
-        return;
+    /// When the zone's counters started from zero.
+    pub fn start_time(self) -> u64 {
+        self.shared.start_time
     }
 
-    let alloc = guard.allocator().clone();
-    let Ok(key) = NgxString::try_from_bytes_in(&composite, alloc) else {
-        return;
-    };
-    let _ = guard.try_insert(key, 1);
-}
+    /// Record one server-zone request, and with `slot` its status code as
+    /// well.  Oversized keys (> `VTS_MAX_KEY_BYTES`) and out-of-memory
+    /// inserts are silently dropped.
+    ///
+    /// The status code is counted while the server entry is still locked,
+    /// and [`Self::snapshot_servers`] holds both locks too, so a scrape never
+    /// sees a request in one map and not yet in the other.  The lock order,
+    /// servers then status codes, is the same in both.
+    pub fn record_server(
+        self,
+        name: &str,
+        status: u16,
+        bytes_in: u64,
+        bytes_out: u64,
+        request_time: u64,
+        slot: Option<StatusCodeSlot>,
+    ) {
+        if name.is_empty() || name.len() > VTS_MAX_KEY_BYTES {
+            return;
+        }
 
-/// Test-only stub: pretends no `vts_zone` is configured so callers fall
-/// back to the process-local manager.  Avoids linking the slab allocator
-/// and `ngx::sync::RwLock` into the unit-test binary.
-#[cfg(test)]
-pub fn record_server(
-    _name: &str,
-    _status: u16,
-    _bytes_in: u64,
-    _bytes_out: u64,
-    _request_time: u64,
-    _slot: Option<StatusCodeSlot>,
-) -> bool {
-    false
-}
+        let key_bytes = name.as_bytes();
+        let mut guard = self.shared.servers.write();
 
-/// Record one upstream-server request into shared memory.  See
-/// [`record_server`] for the return-value contract.
-#[cfg(not(test))]
-#[allow(clippy::too_many_arguments)]
-pub fn record_upstream(
-    upstream: &str,
-    server: &str,
-    request_time: u64,
-    upstream_response_time: u64,
-    bytes_sent: u64,
-    bytes_received: u64,
-    status: u16,
-) -> bool {
-    let Some(shared) = shared() else {
-        return false;
-    };
-    if upstream.is_empty()
-        || server.is_empty()
-        || upstream.len() > VTS_MAX_KEY_BYTES
-        || server.len() > VTS_MAX_KEY_BYTES
-    {
-        return true;
+        if let Some(entry) = guard.get_mut(key_bytes) {
+            entry.update(status, bytes_in, bytes_out, request_time);
+        } else {
+            let alloc = guard.allocator().clone();
+            let Ok(key) = NgxString::try_from_bytes_in(key_bytes, alloc) else {
+                return;
+            };
+            let mut counters = ServerCounters::new();
+            counters.update(status, bytes_in, bytes_out, request_time);
+            if guard.try_insert(key, counters).is_err() {
+                return;
+            }
+        }
+
+        if let Some(slot) = slot {
+            self.record_status_code(name, slot);
+        }
     }
 
-    let composite = upstream_key_bytes(upstream, server);
-    let mut guard = shared.upstreams.write();
+    /// Count one request against a status code of its server zone.  Called
+    /// by [`Self::record_server`] with the server entry locked.
+    fn record_status_code(self, name: &str, slot: StatusCodeSlot) {
+        let composite = upstream_key_bytes(name, &slot.label());
+        let mut guard = self.shared.status_codes.write();
 
-    if let Some(entry) = guard.get_mut(composite.as_slice()) {
-        entry.update(
+        if let Some(count) = guard.get_mut(composite.as_slice()) {
+            *count += 1;
+            return;
+        }
+
+        let alloc = guard.allocator().clone();
+        let Ok(key) = NgxString::try_from_bytes_in(&composite, alloc) else {
+            return;
+        };
+        let _ = guard.try_insert(key, 1);
+    }
+
+    /// Record one upstream-server request.  Drops what
+    /// [`Self::record_server`] drops.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_upstream(
+        self,
+        upstream: &str,
+        server: &str,
+        request_time: u64,
+        upstream_response_time: u64,
+        bytes_sent: u64,
+        bytes_received: u64,
+        status: u16,
+    ) {
+        if upstream.is_empty()
+            || server.is_empty()
+            || upstream.len() > VTS_MAX_KEY_BYTES
+            || server.len() > VTS_MAX_KEY_BYTES
+        {
+            return;
+        }
+
+        let composite = upstream_key_bytes(upstream, server);
+        let mut guard = self.shared.upstreams.write();
+
+        if let Some(entry) = guard.get_mut(composite.as_slice()) {
+            entry.update(
+                request_time,
+                upstream_response_time,
+                bytes_sent,
+                bytes_received,
+                status,
+            );
+            return;
+        }
+
+        let alloc = guard.allocator().clone();
+        let Ok(key) = NgxString::try_from_bytes_in(&composite, alloc) else {
+            return;
+        };
+        let mut counters = UpstreamCounters::new();
+        counters.update(
             request_time,
             upstream_response_time,
             bytes_sent,
             bytes_received,
             status,
         );
-        return true;
+        let _ = guard.try_insert(key, counters);
     }
 
-    let alloc = guard.allocator().clone();
-    let Ok(key) = NgxString::try_from_bytes_in(&composite, alloc) else {
-        return true;
-    };
-    let mut counters = UpstreamCounters::new();
-    counters.update(
-        request_time,
-        upstream_response_time,
-        bytes_sent,
-        bytes_received,
-        status,
-    );
-    let _ = guard.try_insert(key, counters);
-    true
+    /// Record one cache-status observation together with the current
+    /// `max_size` / `used_size` of the file cache.  Drops what
+    /// [`Self::record_server`] drops.
+    pub fn record_cache(self, cache: &str, status: u8, max_size: u64, used_size: u64) {
+        if cache.is_empty() || cache.len() > VTS_MAX_KEY_BYTES {
+            return;
+        }
+
+        let key_bytes = cache.as_bytes();
+        let mut guard = self.shared.caches.write();
+
+        if let Some(entry) = guard.get_mut(key_bytes) {
+            entry.update(status, max_size, used_size);
+            return;
+        }
+
+        let alloc = guard.allocator().clone();
+        let Ok(key) = NgxString::try_from_bytes_in(key_bytes, alloc) else {
+            return;
+        };
+        let mut counters = CacheCounters::new();
+        counters.update(status, max_size, used_size);
+        let _ = guard.try_insert(key, counters);
+    }
+
+    /// Materialize all server-zone counters into the format the Prometheus
+    /// formatter expects.
+    pub fn snapshot_servers(self) -> HashMap<String, VtsServerStats> {
+        // Both locks at once, in the order `record_server` takes them.
+        let servers_guard = self.shared.servers.read();
+        let codes_guard = self.shared.status_codes.read();
+        let mut servers =
+            build_server_snapshot(servers_guard.iter().map(|(k, v)| (k.as_bytes(), v)));
+        merge_status_code_snapshot(
+            &mut servers,
+            codes_guard.iter().map(|(k, v)| (k.as_bytes(), *v)),
+        );
+        servers
+    }
+
+    /// Materialize upstream counters grouped by upstream name.
+    pub fn snapshot_upstreams(self) -> HashMap<String, UpstreamZone> {
+        let guard = self.shared.upstreams.read();
+        build_upstream_snapshot(guard.iter().map(|(k, v)| (k.as_bytes(), v)))
+    }
+
+    /// Materialize all cache-zone counters into the format the Prometheus
+    /// formatter expects.
+    pub fn snapshot_caches(self) -> HashMap<String, CacheZoneStats> {
+        let guard = self.shared.caches.read();
+        build_cache_snapshot(guard.iter().map(|(k, v)| (k.as_bytes(), v)))
+    }
 }
 
-/// Test-only stub.  See [`record_server`].
+/// The same methods for the unit tests, where nothing can call them.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub fn record_upstream(
-    _upstream: &str,
-    _server: &str,
-    _request_time: u64,
-    _upstream_response_time: u64,
-    _bytes_sent: u64,
-    _bytes_received: u64,
-    _status: u16,
-) -> bool {
-    false
-}
-
-/// Record one cache-status observation into shared memory together
-/// with the current `max_size` / `used_size` of the file cache.
-/// Returns `false` when no `vts_zone` is configured so the caller
-/// can fall back to the process-local `CACHE_MANAGER`.  Oversized
-/// zone names and out-of-memory inserts are silently dropped while
-/// reporting `true`.
-#[cfg(not(test))]
-pub fn record_cache(zone: &str, status: u8, max_size: u64, used_size: u64) -> bool {
-    let Some(shared) = shared() else {
-        return false;
-    };
-    if zone.is_empty() || zone.len() > VTS_MAX_KEY_BYTES {
-        return true;
+impl SharedZone<'_> {
+    pub fn info(self) -> ShmInfo {
+        match self.0 {}
     }
 
-    let key_bytes = zone.as_bytes();
-    let mut guard = shared.caches.write();
-
-    if let Some(entry) = guard.get_mut(key_bytes) {
-        entry.update(status, max_size, used_size);
-        return true;
+    pub fn start_time(self) -> u64 {
+        match self.0 {}
     }
 
-    let alloc = guard.allocator().clone();
-    let Ok(key) = NgxString::try_from_bytes_in(key_bytes, alloc) else {
-        return true;
-    };
-    let mut counters = CacheCounters::new();
-    counters.update(status, max_size, used_size);
-    let _ = guard.try_insert(key, counters);
-    true
-}
+    pub fn record_server(self, _: &str, _: u16, _: u64, _: u64, _: u64, _: Option<StatusCodeSlot>) {
+        match self.0 {}
+    }
 
-/// Test-only stub.  See [`record_server`].
-#[cfg(test)]
-pub fn record_cache(_zone: &str, _status: u8, _max_size: u64, _used_size: u64) -> bool {
-    false
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_upstream(self, _: &str, _: &str, _: u64, _: u64, _: u64, _: u64, _: u16) {
+        match self.0 {}
+    }
+
+    pub fn record_cache(self, _: &str, _: u8, _: u64, _: u64) {
+        match self.0 {}
+    }
+
+    pub fn snapshot_servers(self) -> HashMap<String, VtsServerStats> {
+        match self.0 {}
+    }
+
+    pub fn snapshot_upstreams(self) -> HashMap<String, UpstreamZone> {
+        match self.0 {}
+    }
+
+    pub fn snapshot_caches(self) -> HashMap<String, CacheZoneStats> {
+        match self.0 {}
+    }
 }
 
 /// Build the Prometheus-side server map from any iterator of
@@ -770,62 +758,6 @@ where
         }
     }
     out
-}
-
-/// Materialize all server-zone counters into the format the Prometheus
-/// formatter expects.  Returns `None` when no `vts_zone` is configured.
-#[cfg(not(test))]
-pub fn snapshot_servers() -> Option<HashMap<String, VtsServerStats>> {
-    let shared = shared()?;
-    // Both locks at once, in the order `record_server` takes them.
-    let servers_guard = shared.servers.read();
-    let codes_guard = shared.status_codes.read();
-    let mut servers = build_server_snapshot(servers_guard.iter().map(|(k, v)| (k.as_bytes(), v)));
-    merge_status_code_snapshot(
-        &mut servers,
-        codes_guard.iter().map(|(k, v)| (k.as_bytes(), *v)),
-    );
-    Some(servers)
-}
-
-/// Test-only stub.  See [`record_server`].
-#[cfg(test)]
-pub fn snapshot_servers() -> Option<HashMap<String, VtsServerStats>> {
-    None
-}
-
-/// Materialize upstream counters grouped by upstream name.  Returns
-/// `None` when no `vts_zone` is configured.
-#[cfg(not(test))]
-pub fn snapshot_upstreams() -> Option<HashMap<String, UpstreamZone>> {
-    let shared = shared()?;
-    let guard = shared.upstreams.read();
-    Some(build_upstream_snapshot(
-        guard.iter().map(|(k, v)| (k.as_bytes(), v)),
-    ))
-}
-
-/// Test-only stub.  See [`record_server`].
-#[cfg(test)]
-pub fn snapshot_upstreams() -> Option<HashMap<String, UpstreamZone>> {
-    None
-}
-
-/// Materialize all cache-zone counters into the format the Prometheus
-/// formatter expects.  Returns `None` when no `vts_zone` is configured.
-#[cfg(not(test))]
-pub fn snapshot_caches() -> Option<HashMap<String, CacheZoneStats>> {
-    let shared = shared()?;
-    let guard = shared.caches.read();
-    Some(build_cache_snapshot(
-        guard.iter().map(|(k, v)| (k.as_bytes(), v)),
-    ))
-}
-
-/// Test-only stub.  See [`record_server`].
-#[cfg(test)]
-pub fn snapshot_caches() -> Option<HashMap<String, CacheZoneStats>> {
-    None
 }
 
 /// Shared-memory zone initialization callback.
@@ -1224,19 +1156,6 @@ mod tests {
         let entries: Vec<(&[u8], &UpstreamCounters)> = vec![(b"no-nul".as_ref(), &counters)];
         let snap = build_upstream_snapshot(entries);
         assert!(snap.is_empty());
-    }
-
-    #[test]
-    fn no_shm_configured_returns_none() {
-        // In the test binary the global pointer starts null, so the
-        // higher-level callers fall back to VTS_MANAGER.
-        assert!(!is_configured());
-        assert!(snapshot_servers().is_none());
-        assert!(snapshot_upstreams().is_none());
-        assert!(snapshot_caches().is_none());
-        assert!(!record_server("test", 200, 0, 0, 0, None));
-        assert!(!record_upstream("u", "s", 0, 0, 0, 0, 200));
-        assert!(!record_cache("zone", 7, 0, 0));
     }
 
     #[test]

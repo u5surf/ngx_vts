@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 
+use crate::shm::SharedZone;
 use crate::upstream_stats::UpstreamZone;
 
 #[cfg(not(test))]
@@ -121,7 +122,10 @@ pub(super) fn format_le_bound(seconds: f64) -> String {
 ///
 /// Creates a comprehensive status report including server
 /// information, connection statistics, and request metrics.
+///
+/// `zone` is the shared zone to report, `None` without a `vts_zone`.
 pub fn generate_vts_status_content(
+    zone: Option<SharedZone<'_>>,
     peer_states: &std::collections::HashMap<(String, String), crate::peers::PeerState>,
     measure_status_codes: &crate::status_codes::MeasureStatusCodes,
 ) -> String {
@@ -138,9 +142,11 @@ pub fn generate_vts_status_content(
     // authoritative source for server and upstream stats. Otherwise we
     // fall back to the process-local manager (used by unit tests and by
     // single-worker development setups that haven't declared a zone).
-    let server_zone_stats =
-        crate::shm::snapshot_servers().unwrap_or_else(|| manager.get_all_server_stats());
-    let upstream_owned = crate::shm::snapshot_upstreams();
+    let server_zone_stats = zone.map_or_else(
+        || manager.get_all_server_stats(),
+        SharedZone::snapshot_servers,
+    );
+    let upstream_owned = zone.map(SharedZone::snapshot_upstreams);
     let upstream_zones: &HashMap<String, UpstreamZone> = match upstream_owned.as_ref() {
         Some(m) => m,
         None => manager.get_all_upstream_zones(),
@@ -171,11 +177,9 @@ pub fn generate_vts_status_content(
         nginx_version(),
     ));
     content.push_str(&formatter.format_connection_stats(manager.get_connection_stats()));
-    if let Some(start_time) = crate::shm::start_time() {
-        content.push_str(&formatter.format_start_time(start_time));
-    }
-    if let Some(info) = crate::shm::shm_info() {
-        content.push_str(&formatter.format_shm_info(&info));
+    if let Some(zone) = zone {
+        content.push_str(&formatter.format_start_time(zone.start_time()));
+        content.push_str(&formatter.format_shm_info(&zone.info()));
     }
     content.push_str(&formatter.format_server_stats(&server_zone_stats));
     content.push_str(&formatter.format_status_code_stats(&server_zone_stats, measure_status_codes));
@@ -183,7 +187,7 @@ pub fn generate_vts_status_content(
 
     // Generate cache metrics — prefer the cross-worker shared table
     // when configured, otherwise fall back to the process-local manager.
-    let cache_zones = crate::shm::snapshot_caches().unwrap_or_else(crate::get_all_cache_zones);
+    let cache_zones = zone.map_or_else(crate::get_all_cache_zones, SharedZone::snapshot_caches);
     content.push_str(&formatter.format_cache_stats(&cache_zones));
 
     content

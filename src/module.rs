@@ -21,11 +21,11 @@ use core::ptr::{self, NonNull};
 
 use ngx::core::Status;
 use ngx::ffi::{
-    ngx_command_t, ngx_conf_set_flag_slot, ngx_conf_t, ngx_flag_t, ngx_http_module_t, ngx_int_t,
-    ngx_module_t, ngx_parse_size, ngx_shared_memory_add, ngx_shm_zone_t, ngx_str_t, NGX_CONF_1MORE,
-    NGX_CONF_FLAG, NGX_CONF_NOARGS, NGX_CONF_TAKE2, NGX_CONF_UNSET, NGX_HTTP_LOC_CONF,
-    NGX_HTTP_LOC_CONF_OFFSET, NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE,
-    NGX_HTTP_SRV_CONF, NGX_LOG_EMERG,
+    ngx_command_t, ngx_conf_set_flag_slot, ngx_conf_t, ngx_flag_t, ngx_http_module_t,
+    ngx_http_request_t, ngx_int_t, ngx_module_t, ngx_parse_size, ngx_shared_memory_add,
+    ngx_shm_zone_t, ngx_str_t, NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_NOARGS, NGX_CONF_TAKE2,
+    NGX_CONF_UNSET, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET, NGX_HTTP_MAIN_CONF,
+    NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF, NGX_LOG_EMERG,
 };
 use ngx::http::{
     self, HttpModule, HttpModuleConfExt, HttpModuleLocationConf, HttpModuleMainConf, Merge,
@@ -34,6 +34,7 @@ use ngx::http::{
 use ngx::{http_request_handler, ngx_conf_log_error, ngx_string};
 
 use crate::prometheus::generate_vts_status_content;
+use crate::shm::SharedZone;
 use crate::status_codes::MeasureStatusCodes;
 
 unsafe extern "C" {
@@ -91,9 +92,16 @@ pub(crate) fn measure_status_codes(o: &impl HttpModuleConfExt) -> &'static Measu
     Module::main_conf(o).map_or(&OFF, |mcf| &mcf.measure_status_codes)
 }
 
-/// The zone the configuration of `o` names, `None` without a `vts_zone`.
-pub(crate) fn shm_zone(o: &impl HttpModuleConfExt) -> Option<NonNull<ngx_shm_zone_t>> {
-    Module::main_conf(o).and_then(|mcf| mcf.shm_zone)
+/// The zone the configuration of `r` names, `None` without a `vts_zone`.
+///
+/// Takes a request rather than any `HttpModuleConfExt`: while the
+/// configuration is still being read, the zone holds no counters yet.
+pub(crate) fn shared_zone(r: &ngx_http_request_t) -> Option<SharedZone<'_>> {
+    let zone = Module::main_conf(r)?.shm_zone?;
+    // SAFETY: nginx serves requests only after `vts_init_shm_zone` has
+    // succeeded for every zone of the cycle, and the cycle, with its zones,
+    // outlives the request.
+    unsafe { SharedZone::from_shm_zone(zone.as_ref()) }
 }
 
 impl Merge for LocConf {
@@ -206,10 +214,12 @@ http_request_handler!(
             return rc;
         }
 
-        crate::shm::use_zone(shm_zone(request));
-
         let peer_states = crate::peers::collect(request);
-        let body = generate_vts_status_content(&peer_states, measure_status_codes(request));
+        let body = generate_vts_status_content(
+            shared_zone(request.as_ref()),
+            &peer_states,
+            measure_status_codes(request),
+        );
 
         let Some(mut buf) = request.pool().create_buffer_from_str(&body) else {
             return http::HTTPStatus::INTERNAL_SERVER_ERROR.into();
