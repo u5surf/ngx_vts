@@ -25,7 +25,7 @@ use ngx::sync::RwLock;
 use std::collections::HashMap;
 use std::os::raw::c_void;
 #[cfg(not(test))]
-use std::sync::atomic::AtomicUsize;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::cache_stats::{CacheZoneStats, VtsCacheStats};
@@ -395,28 +395,31 @@ pub struct VtsShared {
     pub start_time: u64,
 }
 
-/// Pointer published once by `vts_init_shm_zone` (in the master, before
-/// workers fork) and observed by every worker thereafter.  Null until a
-/// `vts_zone` is configured, in which case the higher-level FFI falls
-/// back to the process-local manager.
-static VTS_SHARED: AtomicPtr<VtsShared> = AtomicPtr::new(std::ptr::null_mut());
+/// The `vts_zone` of the request being handled, set by [`use_zone`].  Null
+/// when its configuration has none, in which case the higher-level FFI
+/// falls back to the process-local manager.
+static VTS_ZONE: AtomicPtr<ngx_shm_zone_t> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Selects the zone that the rest of this module reads and writes.  Both
+/// handlers call it first, with the zone their request's configuration
+/// names.
+///
+/// The zone is not remembered when it is initialized, because that can
+/// outlive it: nginx unmaps a zone when a reload drops it, and also when
+/// the reload that made it fails, and a worker forked by the master later
+/// would inherit the pointer.
+#[cfg(not(test))]
+pub fn use_zone(zone: Option<NonNull<ngx_shm_zone_t>>) {
+    let ptr = zone.map_or(std::ptr::null_mut(), NonNull::as_ptr);
+    VTS_ZONE.store(ptr, Ordering::Relaxed);
+}
 
 /// True when a shared zone has been configured and recording will write
 /// into it.
 #[cfg(test)]
 pub fn is_configured() -> bool {
-    !VTS_SHARED.load(Ordering::Acquire).is_null()
+    !VTS_ZONE.load(Ordering::Relaxed).is_null()
 }
-
-/// The zone's slab pool, published alongside `VTS_SHARED` so that the
-/// status handler can ask the slab how much room is left.  Null until a
-/// `vts_zone` is configured.
-#[cfg(not(test))]
-static VTS_SLAB: AtomicPtr<ngx_slab_pool_t> = AtomicPtr::new(std::ptr::null_mut());
-
-/// The size `vts_zone` was configured with, in bytes.
-#[cfg(not(test))]
-static VTS_ZONE_SIZE: AtomicUsize = AtomicUsize::new(0);
 
 /// What the shared zone is holding.
 ///
@@ -439,14 +442,11 @@ pub struct ShmInfo {
 /// Reads the zone's usage, or `None` when no `vts_zone` is configured.
 #[cfg(not(test))]
 pub fn shm_info() -> Option<ShmInfo> {
-    let slab = VTS_SLAB.load(Ordering::Acquire);
-    if slab.is_null() {
-        return None;
-    }
+    let shm = &zone()?.shm;
 
-    // SAFETY: published once during zone initialization, before workers fork,
-    // and valid for as long as the zone is mapped.
-    let pfree = unsafe { (*slab).pfree } as u64;
+    // SAFETY: nginx puts the slab pool at the start of every zone, and it is
+    // valid for as long as the zone is mapped.
+    let pfree = unsafe { (*shm.addr.cast::<ngx_slab_pool_t>()).pfree } as u64;
     // SAFETY: nginx sets ngx_pagesize during startup and never changes it.
     let pagesize = unsafe { ngx_pagesize } as u64;
 
@@ -457,7 +457,7 @@ pub fn shm_info() -> Option<ShmInfo> {
         + shared.status_codes.read().iter().count();
 
     Some(ShmInfo {
-        max_size: VTS_ZONE_SIZE.load(Ordering::Acquire) as u64,
+        max_size: shm.size as u64,
         free_size: pfree * pagesize,
         used_node: used_node as u64,
     })
@@ -480,16 +480,20 @@ pub fn start_time() -> Option<u64> {
     None
 }
 
+/// The zone [`use_zone`] selected.
+#[cfg(not(test))]
+fn zone() -> Option<&'static ngx_shm_zone_t> {
+    // SAFETY: the zone belongs to the cycle of the request being handled,
+    // which outlives the request.
+    unsafe { VTS_ZONE.load(Ordering::Relaxed).as_ref() }
+}
+
 #[cfg(not(test))]
 fn shared() -> Option<&'static VtsShared> {
-    let ptr = VTS_SHARED.load(Ordering::Acquire);
-    if ptr.is_null() {
-        None
-    } else {
-        // SAFETY: the pointer is published once before workers fork and
-        // remains valid for the lifetime of the master/worker processes.
-        Some(unsafe { &*ptr })
-    }
+    // SAFETY: nginx serves requests only after `vts_init_shm_zone` has
+    // succeeded for every zone of the cycle, and that leaves the shared
+    // state in `data`.
+    unsafe { zone()?.data.cast::<VtsShared>().as_ref() }
 }
 
 /// Record one server-zone request into shared memory, and with `slot` its
@@ -828,7 +832,7 @@ pub fn snapshot_caches() -> Option<HashMap<String, CacheZoneStats>> {
 ///
 /// Called by nginx exactly once per cycle (in the master, before workers
 /// fork).  On reload the slab pool's `data` field still points at the
-/// previous cycle's `VtsShared`, so we re-publish that pointer, emptying
+/// previous cycle's `VtsShared`, so we hand that pointer on, emptying
 /// the status code counters if `vts_measure_status_codes` changed;
 /// otherwise we allocate empty `RbTreeMap`s and a fresh `VtsShared`
 /// from the slab pool itself.
@@ -868,7 +872,7 @@ pub unsafe extern "C" fn vts_init_shm_zone(
     // The slab pool's `data` field lives in the shared memory itself, so
     // it survives a reload as long as nginx reuses the zone (same name,
     // size and tag).  Non-null means a previous cycle already built the
-    // shared state — re-publish the pointer.  A binary upgrade does
+    // shared state — hand the pointer on.  A binary upgrade does
     // not get here: the zone is an anonymous mapping that the exec'd
     // master does not inherit, so counters start from zero.
     let existing = alloc.as_mut().data as *mut VtsShared;
@@ -880,8 +884,6 @@ pub unsafe extern "C" fn vts_init_shm_zone(
             (*existing).status_codes_config = config;
         }
         shm_zone_ref.data = existing as *mut c_void;
-        VTS_SHARED.store(existing, Ordering::Release);
-        publish_zone(shm_zone_ref, &alloc);
         return NGX_OK;
     }
 
@@ -918,20 +920,8 @@ pub unsafe extern "C" fn vts_init_shm_zone(
 
     shm_zone_ref.data = shared_ptr as *mut c_void;
     alloc.as_mut().data = shared_ptr as *mut c_void;
-    VTS_SHARED.store(shared_ptr, Ordering::Release);
-    publish_zone(shm_zone_ref, &alloc);
 
     NGX_OK
-}
-
-/// Publishes the slab pool and the configured zone size for `shm_info`.
-#[cfg(not(test))]
-fn publish_zone(shm_zone: &ngx_shm_zone_t, alloc: &SlabPool) {
-    VTS_SLAB.store(
-        alloc.as_ref() as *const ngx_slab_pool_t as *mut ngx_slab_pool_t,
-        Ordering::Release,
-    );
-    VTS_ZONE_SIZE.store(shm_zone.shm.size, Ordering::Release);
 }
 
 /// Test-only stub.  Tests never invoke this; provided so the symbol

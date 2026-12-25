@@ -17,15 +17,15 @@
 //! all.
 
 use core::ffi::{c_char, c_void};
-use core::ptr;
+use core::ptr::{self, NonNull};
 
 use ngx::core::Status;
 use ngx::ffi::{
     ngx_command_t, ngx_conf_set_flag_slot, ngx_conf_t, ngx_flag_t, ngx_http_module_t, ngx_int_t,
-    ngx_module_t, ngx_parse_size, ngx_shared_memory_add, ngx_str_t, NGX_CONF_1MORE, NGX_CONF_FLAG,
-    NGX_CONF_NOARGS, NGX_CONF_TAKE2, NGX_CONF_UNSET, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
-    NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF,
-    NGX_LOG_EMERG,
+    ngx_module_t, ngx_parse_size, ngx_shared_memory_add, ngx_shm_zone_t, ngx_str_t, NGX_CONF_1MORE,
+    NGX_CONF_FLAG, NGX_CONF_NOARGS, NGX_CONF_TAKE2, NGX_CONF_UNSET, NGX_HTTP_LOC_CONF,
+    NGX_HTTP_LOC_CONF_OFFSET, NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE,
+    NGX_HTTP_SRV_CONF, NGX_LOG_EMERG,
 };
 use ngx::http::{
     self, HttpModule, HttpModuleConfExt, HttpModuleLocationConf, HttpModuleMainConf, Merge,
@@ -37,7 +37,7 @@ use crate::prometheus::generate_vts_status_content;
 use crate::status_codes::MeasureStatusCodes;
 
 unsafe extern "C" {
-    fn vts_init_shm_zone(shm_zone: *mut ngx::ffi::ngx_shm_zone_t, data: *mut c_void) -> ngx_int_t;
+    fn vts_init_shm_zone(shm_zone: *mut ngx_shm_zone_t, data: *mut c_void) -> ngx_int_t;
 }
 
 struct Module;
@@ -76,6 +76,8 @@ unsafe impl HttpModuleLocationConf for Module {
 pub struct MainConf {
     /// The codes `vts_measure_status_codes` asked for.
     pub measure_status_codes: MeasureStatusCodes,
+    /// The zone `vts_zone` added to this cycle, if any.
+    pub shm_zone: Option<NonNull<ngx_shm_zone_t>>,
 }
 
 unsafe impl HttpModuleMainConf for Module {
@@ -87,6 +89,11 @@ unsafe impl HttpModuleMainConf for Module {
 pub(crate) fn measure_status_codes(o: &impl HttpModuleConfExt) -> &'static MeasureStatusCodes {
     static OFF: MeasureStatusCodes = MeasureStatusCodes::Off;
     Module::main_conf(o).map_or(&OFF, |mcf| &mcf.measure_status_codes)
+}
+
+/// The zone the configuration of `o` names, `None` without a `vts_zone`.
+pub(crate) fn shm_zone(o: &impl HttpModuleConfExt) -> Option<NonNull<ngx_shm_zone_t>> {
+    Module::main_conf(o).and_then(|mcf| mcf.shm_zone)
 }
 
 impl Merge for LocConf {
@@ -199,6 +206,8 @@ http_request_handler!(
             return rc;
         }
 
+        crate::shm::use_zone(shm_zone(request));
+
         let peer_states = crate::peers::collect(request);
         let body = generate_vts_status_content(&peer_states, measure_status_codes(request));
 
@@ -287,8 +296,11 @@ extern "C" fn vts_zone_directive(
     shm_zone.init = Some(vts_init_shm_zone);
     // For `vts_init_shm_zone`, which compares the status codes this cycle
     // measures with those the zone's counts were made under.
-    shm_zone.data = Module::main_conf_mut(cf)
-        .map_or(ptr::null_mut(), |mcf| ptr::from_mut(mcf).cast::<c_void>());
+    let Some(mcf) = Module::main_conf_mut(cf) else {
+        return ngx::core::NGX_CONF_ERROR;
+    };
+    mcf.shm_zone = Some(NonNull::from(&mut *shm_zone));
+    shm_zone.data = ptr::from_mut(mcf).cast::<c_void>();
 
     ngx::core::NGX_CONF_OK
 }
