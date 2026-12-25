@@ -1,5 +1,9 @@
 # https://docs.github.com/github/administering-a-repository/configuration-options-for-dependency-updates
 
+# Every entry waits until a release is a week old, so that one that is
+# withdrawn or found to be malicious soon after it appears is not proposed.
+# Security updates are not held back by this.
+
 version: 2
 updates:
 
@@ -10,6 +14,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns:
@@ -23,9 +29,31 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     allow:
       - dependency-type: "all"
     groups:
       all-dependencies:
         patterns:
           - "*"
+
+  # The images of the examples stack are pinned to digests, for the same
+  # reason as the actions above.
+  - package-ecosystem: "docker"
+    directory: "/examples/nginx"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci"
+
+  - package-ecosystem: "docker-compose"
+    directory: "/examples"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci"
