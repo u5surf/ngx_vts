@@ -1,12 +1,12 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # Multi-stage build of nginx + ngx_vts_rust for the examples stack.
 # Build context is the repository root (see docker-compose.yml).
 
-ARG NGINX_VERSION=1.31.1
+ARG NGINX_VERSION=1.31.11
 
 # ---------- Stage 1: build the Rust cdylib ----------
-FROM rust:1.85-bookworm AS rust-build
+FROM rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS rust-build
 
 ARG NGINX_VERSION
 
@@ -37,7 +37,7 @@ ENV NGINX_SOURCE_DIR=/build/nginx-src
 RUN cargo build --release
 
 # ---------- Stage 2: build nginx with the dynamic module ----------
-FROM debian:bookworm AS nginx-build
+FROM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c AS nginx-build
 
 ARG NGINX_VERSION
 
@@ -87,7 +87,7 @@ RUN ./configure \
     && make -j"$(nproc)"
 
 # ---------- Stage 3: runtime ----------
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libpcre2-8-0 \
