@@ -25,23 +25,6 @@ const INTERVAL: Duration = Duration::from_secs(60);
 /// moment. Short enough that a zone holds the peers of the last hour only.
 const KEEP: Duration = Duration::from_secs(60 * 60);
 
-/// Overrides both, as `<interval>,<keep>` in milliseconds, for the test suite.
-/// nginx passes a variable on to its workers only if `env` names it.
-const TEST_VARIABLE: &str = "VTS_TEST_UPSTREAM_EXPIRY";
-
-fn periods() -> (Duration, Duration) {
-    std::env::var(TEST_VARIABLE)
-        .ok()
-        .and_then(|value| {
-            let (interval, keep) = value.split_once(',')?;
-            Some((
-                Duration::from_millis(interval.parse().ok()?),
-                Duration::from_millis(keep.parse().ok()?),
-            ))
-        })
-        .unwrap_or((INTERVAL, KEEP))
-}
-
 /// Starts the task in one worker. The worker that replaces it when it dies has
 /// the same number, and goes on with the work.
 ///
@@ -61,16 +44,15 @@ pub unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     };
 
     if is_first_worker && zone.is_some() {
-        let (interval, keep) = periods();
-        spawn(run(interval, keep)).detach();
+        spawn(run()).detach();
     }
 
     Status::NGX_OK.into()
 }
 
-async fn run(interval: Duration, keep: Duration) {
+async fn run() {
     loop {
-        sleep(interval).await;
+        sleep(INTERVAL).await;
 
         // SAFETY: only this process writes it, between events.
         if unsafe { ngx_exiting } != 0 {
@@ -79,11 +61,11 @@ async fn run(interval: Duration, keep: Duration) {
             return;
         }
 
-        expire(keep);
+        expire();
     }
 }
 
-fn expire(keep: Duration) {
+fn expire() {
     // SAFETY: a worker has one cycle, which lives as long as the worker, and
     // whose zones are initialized before it starts.
     let (cycle, zone) = unsafe {
@@ -95,6 +77,6 @@ fn expire(keep: Duration) {
         // This takes the locks of the groups. They are released again before
         // that of `zone` is taken.
         let peers = crate::peers::collect(cycle);
-        zone.expire_upstreams(&peers, keep.as_millis() as ngx_msec_t);
+        zone.expire_upstreams(&peers, KEEP.as_millis() as ngx_msec_t);
     }
 }

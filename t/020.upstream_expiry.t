@@ -7,8 +7,8 @@
 # keep changing would fill the zone otherwise. A peer of the group keeps them no
 # matter how long it is idle.
 #
-# VTS_TEST_UPSTREAM_EXPIRY shortens the hour that this takes. The resolver is
-# started again with another address to replace the peer.
+# This takes an hour, so clock_offset.c is preloaded into nginx to move its clock
+# forward. The resolver is started again with another address to replace the peer.
 
 use strict;
 use warnings;
@@ -20,8 +20,8 @@ use Test::More;
 use Time::HiRes qw(sleep time);
 
 my $nginx = $ENV{TEST_NGINX_BINARY} || 'nginx';
-my $keep = 5;                       # seconds
-(my $resolver = __FILE__) =~ s{[^/]+$}{dns_server.pl};
+(my $here = __FILE__) =~ s{[^/]+$}{};
+my $resolver = "${here}dns_server.pl";
 
 local $SIG{PIPE} = 'IGNORE';
 
@@ -47,7 +47,6 @@ daemon off;
 worker_processes 2;
 pid $dir/nginx.pid;
 error_log $dir/error.log notice;
-env VTS_TEST_UPSTREAM_EXPIRY=100,${\($keep * 1000)};
 events { worker_connections 64; }
 http {
     access_log off;
@@ -156,8 +155,28 @@ sub resolve_to {
     });
 }
 
+my $library = "$dir/clock_offset.so";
+system($ENV{CC} || 'cc', '-shared', '-fPIC', '-o', $library, "${here}clock_offset.c") == 0
+    or die "cannot build clock_offset.c";
+
+my $clock = 0;
+open my $clock_file, '+>', "$dir/clock" or die "clock: $!";
+
+# Moves the clock of nginx, and waits until its timers have run. A worker that
+# has nothing to do notices at its next timer: that of the resolver is due
+# every second.
+sub skip_minutes {
+    $clock += 60 * shift;
+    sysseek $clock_file, 0, 0;
+    syswrite $clock_file, pack('q', $clock);
+    sleep 2.5;
+}
+skip_minutes(0);
+
 my $pid = fork // die "fork: $!";
 if (!$pid) {
+    $ENV{CLOCK_OFFSET_FILE} = "$dir/clock";
+    $ENV{$^O eq 'darwin' ? 'DYLD_INSERT_LIBRARIES' : 'LD_PRELOAD'} = $library;
     open STDERR, '>', "$dir/stderr";
     exec $nginx, '-p', $dir, '-c', "$dir/nginx.conf" or POSIX::_exit(127);
 }
@@ -179,31 +198,39 @@ ok(wait_for(sub { (get('/proxy') // '') eq 'ok' }), 'the first address is used')
 get('/proxy') for 1 .. 2;
 is(counted($first), 3, 'its requests are counted');
 
-sleep $keep + 1;
+skip_minutes(150);
 is(counted($first), 3, 'a peer of the group keeps its counters while idle');
 
 ok(resolve_to($second), 'the second address replaces it');
-ok(resolve_to($first), 'the first address comes back');
-is(counted($first), 3, 'a peer that comes back soon keeps its counters');
+skip_minutes(50);
+is(counted($first), 3, 'its counters are still there after 50 minutes');
 
+# Twice 50 minutes, but not in a row.
+ok(resolve_to($first), 'the first address comes back');
+skip_minutes(2);
 ok(resolve_to($second), 'the second address replaces it again');
+skip_minutes(50);
+is(counted($first), 3, 'the time starts again for a peer that came back');
+
 get('/proxy');
 is(counted($second), 1, 'a request to the second address is counted');
 my $before = nodes();
 
 # One worker does the work; the one that takes its place has to go on with it.
 kill 'KILL', error_log() =~ /start worker process (\d+)/g;
+ok(wait_for(sub { (() = error_log() =~ /start worker process \d+/g) == 4 }),
+    'the workers are replaced');
 
-ok(wait_for(sub { !defined counted($first) }, $keep + 5),
-    'the counters of a peer that stays away are removed');
+skip_minutes(15);
+is(counted($first), undef, 'the counters of a peer that stays away are removed');
 is(nodes(), $before - 1, 'its memory is freed');
 is(counted($second), 1, 'the peer of the group is kept');
 
 kill 'HUP', $pid;
 wait_for(sub { error_log() =~ /reconfiguring/ });
 ok(resolve_to($first), 'the first address is the peer after a reload');
-ok(wait_for(sub { !defined counted($second) }, $keep + 5),
-    'counters are removed after a reload as well');
+skip_minutes(65);
+is(counted($second), undef, 'counters are removed after a reload as well');
 
 unlike(error_log(), qr/exited on signal (?!9\b)|\[(?:emerg|crit)\]/, 'no worker crashed');
 
