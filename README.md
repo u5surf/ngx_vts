@@ -350,9 +350,15 @@ The key length is that of the `server_name` or of the upstream's name. All
 kinds of entry share the zone, so for a mix count about 300 bytes for a
 server zone and 600 to 700 for an upstream pair. That is more than the
 counters themselves, since the slab rounds each allocation up to a power
-of two. These entries are not removed while the zone exists: an upstream
-whose addresses change, as with `resolve`, keeps adding pairs.
-`nginx_vts_main_shm_usage_bytes` tells how much is left.
+of two. `nginx_vts_main_shm_usage_bytes` tells how much is left.
+
+An upstream pair is removed once its peer has been out of the group, and
+unused, for an hour. So where `resolve` brings new addresses all the time, as
+with the pods of a headless Kubernetes Service, count the peers in use plus
+those replaced within an hour. A peer that comes back later starts from zero,
+which `rate()` and `increase()` take for a reset. One worker checks once a
+minute; with `master_process off` nothing is removed. Server zones stay for as
+long as the zone exists.
 
 When a new key cannot be allocated (the slab pool is full), it is dropped
 and existing counters keep updating. The error log says so once, and again

@@ -16,10 +16,11 @@ use std::collections::HashMap;
 use ngx::core::SlabPool;
 #[cfg(not(test))]
 use ngx::ffi::{
-    ngx_http_upstream_module, ngx_http_upstream_rr_peers_t, ngx_http_upstream_srv_conf_t,
+    ngx_http_upstream_main_conf_t, ngx_http_upstream_module, ngx_http_upstream_rr_peers_t,
+    ngx_http_upstream_srv_conf_t,
 };
 #[cfg(not(test))]
-use ngx::http::Request;
+use ngx::http::HttpModuleConfExt;
 
 /// What the group says about one of its peers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,23 +40,20 @@ pub struct PeerState {
 
 /// Every peer of every upstream group, keyed by `(group, peer address)`.
 ///
-/// Returns an empty map when the upstream module is not configured, which is
-/// the case for a server that proxies nothing.
+/// `conf` is a request or a cycle. Returns an empty map when the upstream
+/// module is not configured, which is the case for a server that proxies
+/// nothing.
 #[cfg(not(test))]
-pub fn collect(request: &Request) -> HashMap<(String, String), PeerState> {
+pub fn collect(conf: &impl HttpModuleConfExt) -> HashMap<(String, String), PeerState> {
     let mut out = HashMap::new();
 
-    // SAFETY: the request holds a valid configuration for the cycle it belongs
-    // to; `ngx_http_get_module_main_conf` is a field lookup on it.
+    // SAFETY: nginx only writes the module during initialization, and what it
+    // keeps for it is a `ngx_http_upstream_main_conf_t`, which lives as long as
+    // the cycle.
     let umcf = unsafe {
-        let ctx = request.as_ref().main_conf;
-        if ctx.is_null() {
-            return out;
-        }
-        let idx = ngx_http_upstream_module.ctx_index;
-        let umcf = *ctx.add(idx) as *mut ngx::ffi::ngx_http_upstream_main_conf_t;
-        match umcf.as_ref() {
-            Some(u) => u,
+        let module = &*std::ptr::addr_of!(ngx_http_upstream_module);
+        match conf.http_main_conf_unchecked::<ngx_http_upstream_main_conf_t>(module) {
+            Some(umcf) => umcf.as_ref(),
             None => return out,
         }
     };

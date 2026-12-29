@@ -21,7 +21,7 @@ use core::ptr::{self, NonNull};
 
 use ngx::core::Status;
 use ngx::ffi::{
-    ngx_command_t, ngx_conf_set_flag_slot, ngx_conf_t, ngx_flag_t, ngx_http_module_t,
+    ngx_command_t, ngx_conf_set_flag_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_http_module_t,
     ngx_http_request_t, ngx_int_t, ngx_module_t, ngx_parse_size, ngx_shared_memory_add,
     ngx_shm_zone_t, ngx_str_t, NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_NOARGS, NGX_CONF_TAKE2,
     NGX_CONF_UNSET, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET, NGX_HTTP_MAIN_CONF,
@@ -101,6 +101,17 @@ pub(crate) fn shared_zone(r: &ngx_http_request_t) -> Option<SharedZone<'_>> {
     // SAFETY: nginx serves requests only after `vts_init_shm_zone` has
     // succeeded for every zone of the cycle, and the cycle, with its zones,
     // outlives the request.
+    unsafe { SharedZone::from_shm_zone(zone.as_ref()) }
+}
+
+/// The zone the configuration of `cycle` names, `None` without a `vts_zone`.
+///
+/// # Safety
+///
+/// `cycle` must be the one that a worker runs on: its zones are initialized.
+pub(crate) unsafe fn shared_zone_of_cycle(cycle: &ngx_cycle_t) -> Option<SharedZone<'_>> {
+    let zone = Module::main_conf(cycle)?.shm_zone?;
+    // SAFETY: as in `shared_zone`; the zones live as long as the cycle.
     unsafe { SharedZone::from_shm_zone(zone.as_ref()) }
 }
 
@@ -191,6 +202,7 @@ pub static mut ngx_http_vts_module: ngx_module_t = ngx_module_t {
     ctx: &raw const NGX_HTTP_VTS_MODULE_CTX as _,
     commands: unsafe { &raw mut NGX_HTTP_VTS_COMMANDS[0] },
     type_: NGX_HTTP_MODULE,
+    init_process: Some(crate::expire::init_process),
     ..ngx_module_t::default()
 };
 
