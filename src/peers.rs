@@ -13,9 +13,10 @@
 use std::collections::HashMap;
 
 #[cfg(not(test))]
+use ngx::core::SlabPool;
+#[cfg(not(test))]
 use ngx::ffi::{
     ngx_http_upstream_module, ngx_http_upstream_rr_peers_t, ngx_http_upstream_srv_conf_t,
-    ngx_rwlock_rlock, ngx_rwlock_unlock,
 };
 #[cfg(not(test))]
 use ngx::http::Request;
@@ -76,46 +77,70 @@ pub fn collect(request: &Request) -> HashMap<(String, String), PeerState> {
             .into_owned();
 
         let peers = uscf.peer.data as *mut ngx_http_upstream_rr_peers_t;
-        // SAFETY: set by `ngx_http_upstream_init_round_robin`. A group using a
-        // different balancer leaves something else here, so anything that is
-        // not round robin is skipped rather than reinterpreted.
-        let Some(peers) = (unsafe { peers.as_ref() }) else {
+        // Set by `ngx_http_upstream_init_round_robin`, which every balancer of
+        // nginx itself builds on.
+        if peers.is_null() {
             continue;
-        };
+        }
 
-        collect_group(&group, peers, &mut out);
+        // The peers of a group with a `zone` are in shared memory, where
+        // another worker can remove one while this reads it. That worker would
+        // hold `peers->rwlock`, but nginx does not release a rwlock when its
+        // holder dies: every worker that then picks a peer of the group would
+        // wait for good. It does release the mutex of the zone's slab pool,
+        // and that is enough to read the list:
+        //
+        // - A peer is freed under the mutex, after it is unlinked, so one that
+        //   is reached here stays valid until the mutex is released.
+        // - A new peer is linked after its name is written, and nginx takes
+        //   the mutex in between, to allocate `peer->server`. So a peer that
+        //   is reached here has its name.
+        //
+        // The numbers can change meanwhile, as they do under a read lock.
+        //
+        // SAFETY: nginx maps the zone before it starts the workers, and keeps
+        // it for as long as the configuration of the request.
+        let pool = unsafe {
+            uscf.shm_zone
+                .as_ref()
+                .and_then(|z| SlabPool::from_shm_zone(z))
+        };
+        let lock = pool.as_ref().map(SlabPool::lock);
+
+        // SAFETY: the mutex is held if the peers are in shared memory.
+        unsafe { collect_group(&group, peers, &mut out) };
+
+        drop(lock);
     }
 
     out
 }
 
 /// Walks one group's primary list and then its backup list.
+///
+/// # Safety
+///
+/// For peers in shared memory, the caller holds the mutex of their slab pool.
 #[cfg(not(test))]
-fn collect_group(
+unsafe fn collect_group(
     group: &str,
-    peers: &ngx_http_upstream_rr_peers_t,
+    peers: *const ngx_http_upstream_rr_peers_t,
     out: &mut HashMap<(String, String), PeerState>,
 ) {
-    let mut list = Some(peers);
+    let mut list = peers;
     let mut backup = false;
 
-    while let Some(peers) = list {
-        // The lock only exists for a group with a `zone`, where the peers live
-        // in shared memory and another worker may be writing `fails`. This is
-        // what the ngx_http_upstream_rr_peers_rlock macro expands to.
-        let locked = !peers.shpool.is_null();
-        if locked {
-            // SAFETY: the rwlock belongs to this peers list and lives with it.
-            unsafe { ngx_rwlock_rlock(&peers.rwlock as *const _ as *mut _) };
-        }
+    // Raw pointers and volatile reads, because other workers write to all of
+    // this meanwhile.
+    while !list.is_null() {
+        let mut peer = (&raw const (*list).peer).read_volatile();
 
-        let mut peer = peers.peer;
-        // SAFETY: the list is walked under the lock above where one is needed,
-        // and its links are stable otherwise.
-        while let Some(p) = unsafe { peer.as_ref() } {
-            let name = unsafe { ngx::core::NgxStr::from_ngx_str(p.name) }
+        while !peer.is_null() {
+            let name = ngx::core::NgxStr::from_ngx_str((*peer).name)
                 .to_string_lossy()
                 .into_owned();
+            let max_fails = (&raw const (*peer).max_fails).read_volatile();
+            let fails = (&raw const (*peer).fails).read_volatile();
 
             // What the original module derives, and for the same reason: a
             // peer is out either because the configuration says so, or because
@@ -123,29 +148,25 @@ fn collect_group(
             // turns the counting off, so the comparison has to be guarded --
             // without it `0 >= 0` holds from the first request and every such
             // peer reads as down.
-            let down = p.down != 0 || (p.max_fails != 0 && p.fails >= p.max_fails);
+            let down = (&raw const (*peer).down).read_volatile() != 0
+                || (max_fails != 0 && fails >= max_fails);
 
             out.insert(
                 (group.to_owned(), name),
                 PeerState {
                     down,
                     backup,
-                    weight: p.weight as i64,
-                    max_fails: p.max_fails as u64,
-                    fails: p.fails as u64,
+                    weight: (&raw const (*peer).weight).read_volatile() as i64,
+                    max_fails: max_fails as u64,
+                    fails: fails as u64,
                 },
             );
 
-            peer = p.next;
+            peer = (&raw const (*peer).next).read_volatile();
         }
 
-        if locked {
-            // SAFETY: paired with the lock taken above.
-            unsafe { ngx_rwlock_unlock(&peers.rwlock as *const _ as *mut _) };
-        }
-
-        // SAFETY: `next` is the backup list, or null.
-        list = unsafe { peers.next.as_ref() };
+        // The backup list, or null. Set once, before the workers start.
+        list = (*list).next;
         backup = true;
     }
 }
