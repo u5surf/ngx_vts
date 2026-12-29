@@ -78,7 +78,7 @@ model without nginx.
 - **Cross-worker aggregation** — every worker writes to the same slab
   table; `/status` returns totals across the whole nginx instance.
 - **`vts_zone` directive** — declares a real shared-memory zone
-  (`ngx_shared_memory_add`) whose `init` callback creates two
+  (`ngx_shared_memory_add`) whose `init` callback creates four
   `RbTreeMap`s inside the slab pool from Rust.
 - **Server-zone metrics** keyed by the matched server block's first
   `server_name` (not the raw `Host` header), so the table can't be
@@ -332,16 +332,27 @@ zone. What still differs:
 
 ## Capacity
 
-The shared state is two `RbTreeMap`s — one keyed by `server_name`, one
-keyed by the `(upstream, server)` pair — allocated inside the slab pool
-that backs the `vts_zone`. There is no compile-time slot cap: how many
-distinct keys you can track is bounded only by the slab pool size you
-configure with `vts_zone <name> <size>`.
+The shared state is four `RbTreeMap`s — keyed by `server_name`, by the
+`(upstream, server)` pair, by cache zone and by the `(server_name, status
+code)` pair — allocated inside the slab pool that backs the `vts_zone`.
+The last one stays empty without `vts_measure_status_codes`. There is no
+compile-time slot cap: how many distinct keys you can track is bounded
+only by the slab pool size you configure with `vts_zone <name> <size>`.
 
-Rough sizing rule of thumb: a `1m` zone comfortably holds a few thousand
-server-zone keys plus a few thousand upstream pairs. Each entry is on the
-order of ~200 bytes for the counters plus the key length plus rbtree
-node overhead. Bump the size if you genuinely have more virtual hosts.
+What a `1m` zone held when it was filled with one kind of entry only:
+
+| Key length | Server zones | Upstream pairs |
+|---|---|---|
+| 15 bytes | about 3,700 | about 1,800 |
+| 60 bytes | about 3,200 | about 1,500 |
+
+The key length is that of the `server_name` or of the upstream's name. All
+kinds of entry share the zone, so for a mix count about 300 bytes for a
+server zone and 600 to 700 for an upstream pair. That is more than the
+counters themselves, since the slab rounds each allocation up to a power
+of two. These entries are not removed while the zone exists: an upstream
+whose addresses change, as with `resolve`, keeps adding pairs.
+`nginx_vts_main_shm_usage_bytes` tells how much is left.
 
 When a new key cannot be allocated (the slab pool is full), it is dropped
 and existing counters keep updating. The error log says so once, and again
