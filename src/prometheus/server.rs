@@ -140,9 +140,8 @@ impl PrometheusFormatter {
             .chain(std::iter::once((label::escape(SUM_KEY), &sum)));
 
         let mut output = format!(
-            "# HELP {prefix}status_code_requests_total The requests counter by status code
-             # TYPE {prefix}status_code_requests_total counter
-"
+            "# HELP {prefix}status_code_requests_total The requests counter by status code\n\
+             # TYPE {prefix}status_code_requests_total counter\n"
         );
         for (host, codes) in rows {
             let mut slots: BTreeMap<StatusCodeSlot, u64> = listed
@@ -358,7 +357,7 @@ mod tests {
         let measure = MeasureStatusCodes::Listed(vec![200, 404]);
 
         let out = PrometheusFormatter::new().format_status_code_stats(&zones, &measure);
-        assert!(out.contains("# TYPE nginx_vts_status_code_requests_total counter\n"));
+        assert!(out.contains("\n# TYPE nginx_vts_status_code_requests_total counter\n"));
         for line in [
             "nginx_vts_status_code_requests_total{host=\"example.test\",code=\"200\"} 0\n",
             "nginx_vts_status_code_requests_total{host=\"example.test\",code=\"404\"} 3\n",

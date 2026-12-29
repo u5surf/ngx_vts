@@ -37,7 +37,7 @@ __DATA__
     qr/\Aok\z/,
     qr/nope/,
     qr/broken/,
-    qr/# TYPE nginx_vts_status_code_requests_total counter\n(?s:.*)nginx_vts_status_code_requests_total\{host="localhost",code="200"\} 2\nnginx_vts_status_code_requests_total\{host="localhost",code="404"\} 1\nnginx_vts_status_code_requests_total\{host="localhost",code="other"\} 1\n/,
+    qr/\n# TYPE nginx_vts_status_code_requests_total counter\n(?s:.*)nginx_vts_status_code_requests_total\{host="localhost",code="200"\} 2\nnginx_vts_status_code_requests_total\{host="localhost",code="404"\} 1\nnginx_vts_status_code_requests_total\{host="localhost",code="other"\} 1\n/,
 ]
 
 
