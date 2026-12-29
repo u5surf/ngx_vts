@@ -10,6 +10,9 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   NGINX_VERSION: "1.30.1"
+  # Of nginx-${NGINX_VERSION}.tar.gz. Change it together with the version; the
+  # release on GitHub shows it as the digest of the same file.
+  NGINX_SHA256: "99765000d974896b31ca5882d8c279ce3fe7ef6f5c6f9f0a967ed7fd3407f9cc"
 
 jobs:
   test:
@@ -51,7 +54,8 @@ jobs:
     
     - name: Download and build Nginx
       run: |
-        wget http://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz
+        wget https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz
+        echo "${NGINX_SHA256}  nginx-${NGINX_VERSION}.tar.gz" | sha256sum -c -
         tar -xzf nginx-${NGINX_VERSION}.tar.gz
         cd nginx-${NGINX_VERSION}
         ./configure \
@@ -140,7 +144,8 @@ jobs:
     
     - name: Download and build Nginx
       run: |
-        wget http://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz
+        wget https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz
+        echo "${NGINX_SHA256}  nginx-${NGINX_VERSION}.tar.gz" | sha256sum -c -
         tar -xzf nginx-${NGINX_VERSION}.tar.gz
         cd nginx-${NGINX_VERSION}
         ./configure --prefix=/tmp/nginx --with-compat
@@ -169,7 +174,8 @@ jobs:
     
     - name: Download and build Nginx
       run: |
-        wget http://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz
+        wget https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz
+        echo "${NGINX_SHA256}  nginx-${NGINX_VERSION}.tar.gz" | sha256sum -c -
         tar -xzf nginx-${NGINX_VERSION}.tar.gz
         cd nginx-${NGINX_VERSION}
         ./configure --prefix=/tmp/nginx --with-compat
@@ -234,7 +240,8 @@ jobs:
     # configure again with --add-module and compile for real.
     - name: Fetch and configure nginx
       run: |
-        wget -q http://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz
+        wget -q https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz
+        echo "${NGINX_SHA256}  nginx-${NGINX_VERSION}.tar.gz" | sha256sum -c -
         tar -xzf nginx-${NGINX_VERSION}.tar.gz
         cd nginx-${NGINX_VERSION}
         ./configure --with-compat
