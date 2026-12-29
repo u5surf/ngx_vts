@@ -94,8 +94,8 @@ sub request {
     return undef;
 }
 
-# The log without the lines about the zone being full, which are expected and
-# many. Those are only counted.
+# The log without the lines about the zone being full, which are only
+# counted.
 my ($log, $rest, $full, $log_fh) = ('', '', 0);
 
 sub error_log {
@@ -105,7 +105,7 @@ sub error_log {
         $line = $rest . $line;
         if ($line !~ /\n\z/) { $rest = $line; last }
         $rest = '';
-        if ($line =~ /ngx_slab_alloc\(\) failed: no memory/) { $full++ }
+        if ($line =~ /vts_zone "main" is full/) { $full++ }
         else { $log .= $line }
     }
     return $log;
@@ -147,7 +147,7 @@ wait_for(sub { defined request('/404', 's2.test') }) or BAIL_OUT("$nginx did not
 
 ok(fill(), 'every server answers');
 error_log();
-cmp_ok($full, '>', 0, 'the zone is full');
+is($full, 1, 'the zone is full, and the log says so once');
 my @codes = codes();
 
 # Requests that go on during the reloads. They stay off s1, whose requests are
@@ -206,6 +206,8 @@ wait_for(sub { waitpid($pid, WNOHANG) != 0 }) or do {
 };
 
 unlike(error_log(), qr/exited on signal/, 'no worker crashed');
+cmp_ok($full, '<=', 1 + 2 * $rounds, 'nor more than once after each reload');
+unlike(error_log(), qr/failed: no memory/, 'and the slab allocator logs no failure');
 unlike(error_log(), qr/\[alert\]/, 'the slab allocator has nothing to complain about');
 
 done_testing();

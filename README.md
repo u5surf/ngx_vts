@@ -344,7 +344,8 @@ order of ~200 bytes for the counters plus the key length plus rbtree
 node overhead. Bump the size if you genuinely have more virtual hosts.
 
 When a new key cannot be allocated (the slab pool is full), it is dropped
-silently and existing counters keep updating. There is also a defensive
+and existing counters keep updating. The error log says so once, and again
+after a reload if the zone is still full. There is also a defensive
 upper bound on key length (`VTS_MAX_KEY_BYTES = 256`) to keep
 misconfigured `server_name` directives from chewing up the pool.
 
