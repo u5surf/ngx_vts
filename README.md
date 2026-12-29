@@ -26,14 +26,14 @@ with nginx 1.31.
 │           ┌──────────────────────────────────────────────┐          │
 │           │ slab pool (SlabPool: Allocator)              │          │
 │           │   ┌─ VtsShared                               │          │
-│           │   │    ├─ RwLock< RbTreeMap<                 │          │
-│           │   │    │    NgxString<SlabPool>,             │          │
-│           │   │    │    ServerCounters,                  │          │
-│           │   │    │    SlabPool> >       (servers)      │          │
-│           │   │    └─ RwLock< RbTreeMap<                 │          │
-│           │   │         NgxString<SlabPool>,             │          │
-│           │   │         UpstreamCounters,                │          │
-│           │   │         SlabPool> >      (upstreams)     │          │
+│           │   │    ├─ RbTreeMap<NgxString,               │          │
+│           │   │    │    ServerCounters>    (servers)     │          │
+│           │   │    ├─ RbTreeMap<NgxString,               │          │
+│           │   │    │    UpstreamCounters>  (upstreams)   │          │
+│           │   │    ├─ RbTreeMap<NgxString,               │          │
+│           │   │    │    CacheCounters>     (caches)      │          │
+│           │   │    └─ RbTreeMap<NgxString,               │          │
+│           │   │         u64>               (status_codes)│          │
 │           │   └─ shpool->data = &VtsShared (reload-safe) │          │
 │           └──────────────────────────────────────────────┘          │
 └──────────────────────────────┬──────────────────────────────────────┘
@@ -49,17 +49,20 @@ with nginx 1.31.
    │   └─► snapshot_*     │   │      │   └─► snapshot_*     │
    └──────────────────────┘   │      └──────────────────────┘
                               │
-              ngx::sync::RwLock guards each map independently:
-              - writers (record_*) take .write()
-              - readers (/status snapshot_*) take .read()
+              the mutex of the slab pool guards all of it,
+              for record_* and snapshot_* alike
 ```
 
-The shared state is two `RbTreeMap`s allocated from the slab pool — one
-keyed by `server_name`, one keyed by `"upstream\0server"` — wrapped in
-`ngx::sync::RwLock` for concurrent worker access. Capacity scales with
-the configured `vts_zone` size rather than being capped at compile time,
-and `/status` reads no longer block concurrent writers thanks to the
-reader-writer lock.
+The shared state is four `RbTreeMap`s allocated from the slab pool, keyed
+by `server_name`, by `"upstream\0server"`, by cache zone and by
+`"server\0status code"`. Capacity scales with the configured `vts_zone`
+size rather than being capped at compile time.
+
+The mutex of the slab pool guards the maps as well as the pool. nginx
+releases that mutex when a worker dies while holding it, which it cannot do
+for a lock of the module's own: the other workers would wait for it for
+good. The price is that `/status` briefly holds up the workers that are
+counting while it copies the counters out.
 
 Keys are derived from nginx configuration (the matched server block's
 first `server_name`, the upstream block name) — never from the raw

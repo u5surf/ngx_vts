@@ -18,13 +18,22 @@
 //! defined there.
 
 #[cfg(not(test))]
-use ngx::allocator::allocate;
+use ngx::allocator::{allocate, AllocError, Allocator};
+#[cfg(not(test))]
 use ngx::collections::RbTreeMap;
-use ngx::core::{NgxString, SlabPool};
+#[cfg(not(test))]
+use ngx::core::{slab::LockedSlabPool, NgxString, SlabPool};
 use ngx::ffi::*;
-use ngx::sync::RwLock;
+#[cfg(not(test))]
+use std::alloc::Layout;
+#[cfg(not(test))]
+use std::cell::UnsafeCell;
 use std::collections::HashMap;
+#[cfg(not(test))]
+use std::ops::{Deref, DerefMut};
 use std::os::raw::c_void;
+#[cfg(not(test))]
+use std::ptr::NonNull;
 
 use crate::cache_stats::{CacheZoneStats, VtsCacheStats};
 use crate::stats::{VtsRequestTimes, VtsResponseStats, VtsServerStats};
@@ -360,37 +369,138 @@ fn split_upstream_key(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&bytes[..nul], &bytes[nul + 1..]))
 }
 
-/// `RbTreeMap` keyed by server-zone name, stored in the slab pool.
-pub type ServerMap<A> = RbTreeMap<NgxString<A>, ServerCounters, A>;
+/// Allocates from the slab pool of a zone whose mutex the caller holds.
+///
+/// The maps live under that same mutex, which is not recursive, so they
+/// cannot use [`SlabPool`]: it takes the mutex for each allocation.
+#[cfg(not(test))]
+#[derive(Clone, Debug)]
+pub struct HeldSlabPool(NonNull<ngx_slab_pool_t>);
 
-/// `RbTreeMap` keyed by the upstream/server byte composite, stored in the
-/// slab pool.
-pub type UpstreamMap<A> = RbTreeMap<NgxString<A>, UpstreamCounters, A>;
+#[cfg(not(test))]
+impl HeldSlabPool {
+    /// # Safety
+    ///
+    /// The pool must be mapped, and its mutex held, whenever the result or
+    /// a clone of it allocates or frees.
+    unsafe fn new(pool: &SlabPool) -> Self {
+        Self(NonNull::from(pool.clone().as_mut()))
+    }
+}
 
-/// `RbTreeMap` keyed by cache-zone name, stored in the slab pool.
-pub type CacheMap<A> = RbTreeMap<NgxString<A>, CacheCounters, A>;
+// SAFETY: the memory comes from the slab pool, which hands out a block once
+// until it is freed.  Clones refer to the same pool.
+#[cfg(not(test))]
+unsafe impl Allocator for HeldSlabPool {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        // The slab aligns a block to its size rounded up to a power of two,
+        // up to a page.
+        let size = layout.size().max(layout.align());
+        // SAFETY: `new` requires the pool to be mapped and locked.
+        let ptr = unsafe { ngx_slab_alloc_locked(self.0.as_ptr(), size) };
+        let ptr = NonNull::new(ptr.cast::<u8>()).ok_or(AllocError)?;
+        if ptr.align_offset(layout.align()) != 0 {
+            // SAFETY: just allocated from this pool.
+            unsafe { ngx_slab_free_locked(self.0.as_ptr(), ptr.as_ptr().cast()) };
+            return Err(AllocError);
+        }
+        Ok(NonNull::slice_from_raw_parts(ptr, layout.size()))
+    }
 
-/// `RbTreeMap` keyed by `"server\0code"`, where `code` is the label of a
-/// [`StatusCodeSlot`], stored in the slab pool.  Only filled when
-/// `vts_measure_status_codes` is set, and only with codes that occurred,
-/// so it costs nothing when the directive is absent.
-pub type StatusCodeMap<A> = RbTreeMap<NgxString<A>, u64, A>;
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, _layout: Layout) {
+        // SAFETY: the caller passes a block of this pool, and `new` requires
+        // the pool to be mapped and locked.
+        unsafe { ngx_slab_free_locked(self.0.as_ptr(), ptr.as_ptr().cast()) }
+    }
+}
 
-/// Root of the shared-memory state, allocated once from the slab pool.
-#[cfg_attr(test, allow(dead_code))]
-pub struct VtsShared {
-    pub servers: RwLock<ServerMap<SlabPool>>,
-    pub upstreams: RwLock<UpstreamMap<SlabPool>>,
-    pub caches: RwLock<CacheMap<SlabPool>>,
-    pub status_codes: RwLock<StatusCodeMap<SlabPool>>,
+/// A map in the slab pool of the zone.
+#[cfg(not(test))]
+type ZoneMap<V> = RbTreeMap<NgxString<HeldSlabPool>, V, HeldSlabPool>;
+
+/// The counters of the zone.  Reached only through [`SharedZone::lock`].
+#[cfg(not(test))]
+struct VtsMaps {
+    /// Keyed by server-zone name.
+    servers: ZoneMap<ServerCounters>,
+    /// Keyed by `"upstream\0server"`.
+    upstreams: ZoneMap<UpstreamCounters>,
+    /// Keyed by cache-zone name.
+    caches: ZoneMap<CacheCounters>,
+    /// Keyed by `"server\0code"`, where `code` is the label of a
+    /// [`StatusCodeSlot`].  Only filled when `vts_measure_status_codes` is
+    /// set, and only with codes that occurred, so it costs nothing when the
+    /// directive is absent.
+    status_codes: ZoneMap<u64>,
     /// [`MeasureStatusCodes::fingerprint`] of the configuration
     /// `status_codes` was counted under.  A reload that changes it empties
     /// the map, since its counts are classified the old way.
-    pub status_codes_config: u64,
+    status_codes_config: u64,
+}
+
+/// Root of the shared-memory state, allocated once from the slab pool.
+#[cfg(not(test))]
+pub struct VtsShared {
+    /// Guarded by the mutex of the slab pool.  A lock of our own would stay
+    /// taken when a worker dies with it, and every other worker would spin
+    /// on it for good.  nginx knows the mutex of each slab pool, and
+    /// releases it when the worker that held it exits.
+    maps: UnsafeCell<VtsMaps>,
     /// When the counters started from zero, in seconds since the epoch.
     /// Set once when the zone is built, so it survives a reload that
     /// reuses the zone and moves forward whenever the counters reset.
-    pub start_time: u64,
+    start_time: u64,
+}
+
+/// The maps of a zone, locked until this is dropped.
+///
+/// The mutex is not recursive: a second one in the same process while the
+/// first is alive never returns.
+#[cfg(not(test))]
+struct LockedMaps<'z> {
+    maps: &'z UnsafeCell<VtsMaps>,
+    _lock: LockedSlabPool,
+}
+
+#[cfg(not(test))]
+impl<'z> LockedMaps<'z> {
+    /// # Safety
+    ///
+    /// `pool` must be the slab pool that `shared` was allocated from.
+    unsafe fn new(pool: &SlabPool, shared: &'z VtsShared) -> Self {
+        Self {
+            _lock: pool.lock(),
+            maps: &shared.maps,
+        }
+    }
+}
+
+#[cfg(not(test))]
+impl Deref for LockedMaps<'_> {
+    type Target = VtsMaps;
+
+    fn deref(&self) -> &VtsMaps {
+        // SAFETY: the mutex is held, so nothing else has a reference.
+        unsafe { &*self.maps.get() }
+    }
+}
+
+#[cfg(not(test))]
+impl DerefMut for LockedMaps<'_> {
+    fn deref_mut(&mut self) -> &mut VtsMaps {
+        // SAFETY: the mutex is held, so nothing else has a reference.
+        unsafe { &mut *self.maps.get() }
+    }
+}
+
+/// Add `value` under `key`, or nothing at all when the zone is full.
+#[cfg(not(test))]
+fn insert<V>(map: &mut ZoneMap<V>, key: &[u8], value: V) -> bool {
+    let alloc = map.allocator().clone();
+    let Ok(key) = NgxString::try_from_bytes_in(key, alloc) else {
+        return false;
+    };
+    map.try_insert(key, value).is_ok()
 }
 
 /// The `vts_zone` of one request's configuration, with the state in it.
@@ -407,13 +517,11 @@ pub struct SharedZone<'r> {
 
 /// Unit tests have no nginx to map a zone, so there this type has no values:
 /// callers can only pass `None`, and take their process-local path.  That
-/// keeps the slab allocator and `ngx::sync::RwLock` out of the test binary.
+/// keeps the slab pool, and the nginx symbols it needs, out of the test
+/// binary.
 #[cfg(test)]
 #[derive(Clone, Copy)]
-pub struct SharedZone<'r>(
-    std::convert::Infallible,
-    std::marker::PhantomData<&'r VtsShared>,
-);
+pub struct SharedZone<'r>(std::convert::Infallible, std::marker::PhantomData<&'r ()>);
 
 /// What the shared zone is holding.
 ///
@@ -447,23 +555,35 @@ impl<'r> SharedZone<'r> {
         Some(Self { zone, shared })
     }
 
+    /// The slab pool of the zone.
+    fn pool(self) -> SlabPool {
+        // SAFETY: a zone that `from_shm_zone` accepted is mapped for `'r`.
+        let pool = unsafe { SlabPool::from_shm_zone(self.zone) };
+        pool.expect("an initialized zone is mapped")
+    }
+
+    /// Takes the lock of the zone.  See [`LockedMaps`] for what not to do
+    /// while it is held.
+    fn lock(self) -> LockedMaps<'r> {
+        // SAFETY: `vts_init_shm_zone` allocates `shared` from this pool.
+        unsafe { LockedMaps::new(&self.pool(), self.shared) }
+    }
+
     /// Reads the zone's usage.
     pub fn info(self) -> ShmInfo {
-        let shm = &self.zone.shm;
+        let maps = self.lock();
+        let used_node = maps.servers.iter().count()
+            + maps.upstreams.iter().count()
+            + maps.caches.iter().count()
+            + maps.status_codes.iter().count();
+        let pfree = self.pool().as_ref().pfree as u64;
+        drop(maps);
 
-        // SAFETY: nginx puts the slab pool at the start of every zone, and it
-        // is valid for as long as the zone is mapped.
-        let pfree = unsafe { (*shm.addr.cast::<ngx_slab_pool_t>()).pfree } as u64;
         // SAFETY: nginx sets ngx_pagesize during startup and never changes it.
         let pagesize = unsafe { ngx_pagesize } as u64;
 
-        let used_node = self.shared.servers.read().iter().count()
-            + self.shared.upstreams.read().iter().count()
-            + self.shared.caches.read().iter().count()
-            + self.shared.status_codes.read().iter().count();
-
         ShmInfo {
-            max_size: shm.size as u64,
+            max_size: self.zone.shm.size as u64,
             free_size: pfree * pagesize,
             used_node: used_node as u64,
         }
@@ -478,10 +598,9 @@ impl<'r> SharedZone<'r> {
     /// well.  Oversized keys (> `VTS_MAX_KEY_BYTES`) and out-of-memory
     /// inserts are silently dropped.
     ///
-    /// The status code is counted while the server entry is still locked,
-    /// and [`Self::snapshot_servers`] holds both locks too, so a scrape never
-    /// sees a request in one map and not yet in the other.  The lock order,
-    /// servers then status codes, is the same in both.
+    /// Both are counted under one lock, and [`Self::snapshot_servers`] reads
+    /// both under one, so a scrape never sees a request in one map and not
+    /// yet in the other.
     pub fn record_server(
         self,
         name: &str,
@@ -495,44 +614,28 @@ impl<'r> SharedZone<'r> {
             return;
         }
 
-        let key_bytes = name.as_bytes();
-        let mut guard = self.shared.servers.write();
+        // Made before the lock is taken, to hold it for less long.
+        let code_key = slot.map(|slot| upstream_key_bytes(name, &slot.label()));
 
-        if let Some(entry) = guard.get_mut(key_bytes) {
+        let mut maps = self.lock();
+
+        if let Some(entry) = maps.servers.get_mut(name.as_bytes()) {
             entry.update(status, bytes_in, bytes_out, request_time);
         } else {
-            let alloc = guard.allocator().clone();
-            let Ok(key) = NgxString::try_from_bytes_in(key_bytes, alloc) else {
-                return;
-            };
             let mut counters = ServerCounters::new();
             counters.update(status, bytes_in, bytes_out, request_time);
-            if guard.try_insert(key, counters).is_err() {
+            if !insert(&mut maps.servers, name.as_bytes(), counters) {
                 return;
             }
         }
 
-        if let Some(slot) = slot {
-            self.record_status_code(name, slot);
+        if let Some(key) = code_key {
+            if let Some(count) = maps.status_codes.get_mut(key.as_slice()) {
+                *count += 1;
+            } else {
+                insert(&mut maps.status_codes, &key, 1);
+            }
         }
-    }
-
-    /// Count one request against a status code of its server zone.  Called
-    /// by [`Self::record_server`] with the server entry locked.
-    fn record_status_code(self, name: &str, slot: StatusCodeSlot) {
-        let composite = upstream_key_bytes(name, &slot.label());
-        let mut guard = self.shared.status_codes.write();
-
-        if let Some(count) = guard.get_mut(composite.as_slice()) {
-            *count += 1;
-            return;
-        }
-
-        let alloc = guard.allocator().clone();
-        let Ok(key) = NgxString::try_from_bytes_in(&composite, alloc) else {
-            return;
-        };
-        let _ = guard.try_insert(key, 1);
     }
 
     /// Record one upstream-server request.  Drops what
@@ -557,9 +660,9 @@ impl<'r> SharedZone<'r> {
         }
 
         let composite = upstream_key_bytes(upstream, server);
-        let mut guard = self.shared.upstreams.write();
+        let mut maps = self.lock();
 
-        if let Some(entry) = guard.get_mut(composite.as_slice()) {
+        if let Some(entry) = maps.upstreams.get_mut(composite.as_slice()) {
             entry.update(
                 request_time,
                 upstream_response_time,
@@ -570,10 +673,6 @@ impl<'r> SharedZone<'r> {
             return;
         }
 
-        let alloc = guard.allocator().clone();
-        let Ok(key) = NgxString::try_from_bytes_in(&composite, alloc) else {
-            return;
-        };
         let mut counters = UpstreamCounters::new();
         counters.update(
             request_time,
@@ -582,7 +681,7 @@ impl<'r> SharedZone<'r> {
             bytes_received,
             status,
         );
-        let _ = guard.try_insert(key, counters);
+        insert(&mut maps.upstreams, &composite, counters);
     }
 
     /// Record one cache-status observation together with the current
@@ -593,49 +692,42 @@ impl<'r> SharedZone<'r> {
             return;
         }
 
-        let key_bytes = cache.as_bytes();
-        let mut guard = self.shared.caches.write();
+        let mut maps = self.lock();
 
-        if let Some(entry) = guard.get_mut(key_bytes) {
+        if let Some(entry) = maps.caches.get_mut(cache.as_bytes()) {
             entry.update(status, max_size, used_size);
             return;
         }
 
-        let alloc = guard.allocator().clone();
-        let Ok(key) = NgxString::try_from_bytes_in(key_bytes, alloc) else {
-            return;
-        };
         let mut counters = CacheCounters::new();
         counters.update(status, max_size, used_size);
-        let _ = guard.try_insert(key, counters);
+        insert(&mut maps.caches, cache.as_bytes(), counters);
     }
 
     /// Materialize all server-zone counters into the format the Prometheus
     /// formatter expects.
     pub fn snapshot_servers(self) -> HashMap<String, VtsServerStats> {
-        // Both locks at once, in the order `record_server` takes them.
-        let servers_guard = self.shared.servers.read();
-        let codes_guard = self.shared.status_codes.read();
+        let maps = self.lock();
         let mut servers =
-            build_server_snapshot(servers_guard.iter().map(|(k, v)| (k.as_bytes(), v)));
+            build_server_snapshot(maps.servers.iter().map(|(k, v)| (k.as_bytes(), v)));
         merge_status_code_snapshot(
             &mut servers,
-            codes_guard.iter().map(|(k, v)| (k.as_bytes(), *v)),
+            maps.status_codes.iter().map(|(k, v)| (k.as_bytes(), *v)),
         );
         servers
     }
 
     /// Materialize upstream counters grouped by upstream name.
     pub fn snapshot_upstreams(self) -> HashMap<String, UpstreamZone> {
-        let guard = self.shared.upstreams.read();
-        build_upstream_snapshot(guard.iter().map(|(k, v)| (k.as_bytes(), v)))
+        let maps = self.lock();
+        build_upstream_snapshot(maps.upstreams.iter().map(|(k, v)| (k.as_bytes(), v)))
     }
 
     /// Materialize all cache-zone counters into the format the Prometheus
     /// formatter expects.
     pub fn snapshot_caches(self) -> HashMap<String, CacheZoneStats> {
-        let guard = self.shared.caches.read();
-        build_cache_snapshot(guard.iter().map(|(k, v)| (k.as_bytes(), v)))
+        let maps = self.lock();
+        build_cache_snapshot(maps.caches.iter().map(|(k, v)| (k.as_bytes(), v)))
     }
 }
 
@@ -760,6 +852,27 @@ where
     out
 }
 
+/// Builds the empty state of a new zone in its slab pool.
+#[cfg(not(test))]
+fn new_shared(pool: &SlabPool, status_codes_config: u64) -> Result<NonNull<VtsShared>, AllocError> {
+    let _lock = pool.lock();
+    // SAFETY: the mutex is held until this returns, and from then on the maps
+    // are reached only through `LockedMaps`, which holds it as well.
+    let held = unsafe { HeldSlabPool::new(pool) };
+    let maps = VtsMaps {
+        servers: RbTreeMap::try_new_in(held.clone())?,
+        upstreams: RbTreeMap::try_new_in(held.clone())?,
+        caches: RbTreeMap::try_new_in(held.clone())?,
+        status_codes: RbTreeMap::try_new_in(held.clone())?,
+        status_codes_config,
+    };
+    let shared = VtsShared {
+        maps: UnsafeCell::new(maps),
+        start_time: ngx_time() as u64,
+    };
+    allocate(shared, &held)
+}
+
 /// Shared-memory zone initialization callback.
 ///
 /// Called by nginx exactly once per cycle (in the master, before workers
@@ -811,9 +924,11 @@ pub unsafe extern "C" fn vts_init_shm_zone(
     if !existing.is_null() {
         // The counts were classified by the configuration they were made
         // under; one that measures other codes starts them over.
-        if (*existing).status_codes_config != config {
-            (*existing).status_codes.write().clear();
-            (*existing).status_codes_config = config;
+        // Workers of the previous cycle are still counting.
+        let mut maps = LockedMaps::new(&alloc, &*existing);
+        if maps.status_codes_config != config {
+            maps.status_codes.clear();
+            maps.status_codes_config = config;
         }
         shm_zone_ref.data = existing as *mut c_void;
         return NGX_OK;
@@ -821,33 +936,9 @@ pub unsafe extern "C" fn vts_init_shm_zone(
 
     // First time: create empty maps inside the slab pool and store them
     // inside a `VtsShared` allocated from the same pool.
-    let servers: ServerMap<SlabPool> = match RbTreeMap::try_new_in(alloc.clone()) {
-        Ok(m) => m,
-        Err(_) => return NGX_ERROR,
-    };
-    let upstreams: UpstreamMap<SlabPool> = match RbTreeMap::try_new_in(alloc.clone()) {
-        Ok(m) => m,
-        Err(_) => return NGX_ERROR,
-    };
-    let caches: CacheMap<SlabPool> = match RbTreeMap::try_new_in(alloc.clone()) {
-        Ok(m) => m,
-        Err(_) => return NGX_ERROR,
-    };
-    let status_codes: StatusCodeMap<SlabPool> = match RbTreeMap::try_new_in(alloc.clone()) {
-        Ok(m) => m,
-        Err(_) => return NGX_ERROR,
-    };
-    let shared = VtsShared {
-        servers: RwLock::new(servers),
-        upstreams: RwLock::new(upstreams),
-        caches: RwLock::new(caches),
-        status_codes: RwLock::new(status_codes),
-        status_codes_config: config,
-        start_time: ngx_time() as u64,
-    };
-    let shared_ptr: *mut VtsShared = match allocate(shared, &alloc) {
+    let shared_ptr = match new_shared(&alloc, config) {
         Ok(p) => p.as_ptr(),
-        Err(_) => return NGX_ERROR,
+        Err(AllocError) => return NGX_ERROR,
     };
 
     shm_zone_ref.data = shared_ptr as *mut c_void;

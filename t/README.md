@@ -45,6 +45,8 @@ cpanm --notest Test::Nginx
 | `014.start_time.t` | no original | `process_start_time_seconds` is reported, unprefixed, as a recent gauge when a zone is configured, and not at all without one |
 | `015.status_codes.t` | no original; the original suite never turns `measure_status_codes` on | listed codes are counted per zone and the rest as `other`; a listed code reads zero before it occurs; `all` prints only codes that occurred; `host="*"` sums the zones; without the directive there is no such family; bad arguments stop nginx from starting |
 | `016.reload_zone.t` | no original | the counters survive a reload that keeps the zone; no worker crashes after a reload that resizes or drops it, nor when a worker is replaced after a reload that failed. Starts nginx itself rather than through Test::Nginx, which expects every reload to succeed |
+| `017.worker_death.t` | no original | a worker killed while it holds the lock of the zone does not stop the others, nor those a reload starts, and the counters are kept. Kills workers until the log of nginx says that one held the lock. Starts nginx itself, as `016` does |
+| `018.full_zone_reload.t` | no original | a zone that is full, and emptied of its status codes by one reload after another while requests are counted: no worker crashes, the slab allocator does not complain, the memory comes back and the counters are right. Starts nginx itself, as `016` does |
 
 ## What is not ported, and why
 
