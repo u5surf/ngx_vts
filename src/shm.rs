@@ -22,8 +22,10 @@ use ngx::allocator::{allocate, AllocError, Allocator};
 #[cfg(not(test))]
 use ngx::collections::RbTreeMap;
 #[cfg(not(test))]
-use ngx::core::{slab::LockedSlabPool, NgxString, SlabPool};
+use ngx::core::{slab::LockedSlabPool, NgxStr, NgxString, SlabPool};
 use ngx::ffi::*;
+#[cfg(not(test))]
+use ngx::ngx_log_error;
 #[cfg(not(test))]
 use std::alloc::Layout;
 #[cfg(not(test))]
@@ -436,6 +438,9 @@ struct VtsMaps {
     /// `status_codes` was counted under.  A reload that changes it empties
     /// the map, since its counts are classified the old way.
     status_codes_config: u64,
+    /// Whether the log says that the zone is full.  A reload clears it, so
+    /// that a zone which is still full is reported again.
+    full_logged: bool,
 }
 
 /// Root of the shared-memory state, allocated once from the slab pool.
@@ -569,6 +574,26 @@ impl<'r> SharedZone<'r> {
         unsafe { LockedMaps::new(&self.pool(), self.shared) }
     }
 
+    /// Reports that something was not counted for lack of memory, once: every
+    /// request to the same server fails the same way.
+    fn log_full(self, mut maps: LockedMaps<'r>) {
+        if std::mem::replace(&mut maps.full_logged, true) {
+            return;
+        }
+        drop(maps);
+
+        // SAFETY: a worker always has a cycle, and its log.
+        let log = unsafe { (*ngx_cycle).log };
+        // SAFETY: the name lives as long as the zone.
+        let name = unsafe { NgxStr::from_ngx_str(self.zone.shm.name) };
+        ngx_log_error!(
+            NGX_LOG_ERR,
+            log,
+            "vts_zone \"{name}\" is full, new servers, upstream peers, caches \
+             and status codes are not counted; increase its size"
+        );
+    }
+
     /// Reads the zone's usage.
     pub fn info(self) -> ShmInfo {
         let maps = self.lock();
@@ -596,7 +621,7 @@ impl<'r> SharedZone<'r> {
 
     /// Record one server-zone request, and with `slot` its status code as
     /// well.  Oversized keys (> `VTS_MAX_KEY_BYTES`) and out-of-memory
-    /// inserts are silently dropped.
+    /// inserts are dropped; the log says once that the zone is full.
     ///
     /// Both are counted under one lock, and [`Self::snapshot_servers`] reads
     /// both under one, so a scrape never sees a request in one map and not
@@ -625,15 +650,15 @@ impl<'r> SharedZone<'r> {
             let mut counters = ServerCounters::new();
             counters.update(status, bytes_in, bytes_out, request_time);
             if !insert(&mut maps.servers, name.as_bytes(), counters) {
-                return;
+                return self.log_full(maps);
             }
         }
 
         if let Some(key) = code_key {
             if let Some(count) = maps.status_codes.get_mut(key.as_slice()) {
                 *count += 1;
-            } else {
-                insert(&mut maps.status_codes, &key, 1);
+            } else if !insert(&mut maps.status_codes, &key, 1) {
+                self.log_full(maps);
             }
         }
     }
@@ -681,7 +706,9 @@ impl<'r> SharedZone<'r> {
             bytes_received,
             status,
         );
-        insert(&mut maps.upstreams, &composite, counters);
+        if !insert(&mut maps.upstreams, &composite, counters) {
+            self.log_full(maps);
+        }
     }
 
     /// Record one cache-status observation together with the current
@@ -701,7 +728,9 @@ impl<'r> SharedZone<'r> {
 
         let mut counters = CacheCounters::new();
         counters.update(status, max_size, used_size);
-        insert(&mut maps.caches, cache.as_bytes(), counters);
+        if !insert(&mut maps.caches, cache.as_bytes(), counters) {
+            self.log_full(maps);
+        }
     }
 
     /// Materialize all server-zone counters into the format the Prometheus
@@ -865,6 +894,7 @@ fn new_shared(pool: &SlabPool, status_codes_config: u64) -> Result<NonNull<VtsSh
         caches: RbTreeMap::try_new_in(held.clone())?,
         status_codes: RbTreeMap::try_new_in(held.clone())?,
         status_codes_config,
+        full_logged: false,
     };
     let shared = VtsShared {
         maps: UnsafeCell::new(maps),
@@ -930,9 +960,15 @@ pub unsafe extern "C" fn vts_init_shm_zone(
             maps.status_codes.clear();
             maps.status_codes_config = config;
         }
+        maps.full_logged = false;
         shm_zone_ref.data = existing as *mut c_void;
         return NGX_OK;
     }
+
+    // By default the slab logs each allocation that fails, which would be a
+    // line for every request that a full zone cannot count.  `log_full`
+    // reports it instead.
+    alloc.as_mut().set_log_nomem(0);
 
     // First time: create empty maps inside the slab pool and store them
     // inside a `VtsShared` allocated from the same pool.
