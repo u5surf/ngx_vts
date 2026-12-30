@@ -107,11 +107,6 @@ impl VtsStatsManager {
         self.upstream_zones.get(upstream_name)
     }
 
-    /// Get mutable upstream zone statistics
-    pub fn get_upstream_zone_mut(&mut self, upstream_name: &str) -> Option<&mut UpstreamZone> {
-        self.upstream_zones.get_mut(upstream_name)
-    }
-
     /// Get all upstream zones
     pub fn get_all_upstream_zones(&self) -> &HashMap<String, UpstreamZone> {
         &self.upstream_zones

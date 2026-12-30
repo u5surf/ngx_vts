@@ -398,14 +398,10 @@ pub extern "C" fn vts_update_statistics() {
 
 /// Module initialization, called from `module.rs`'s `postconfiguration`.
 /// Registers the LOG_PHASE handler that feeds every request into the
-/// stats tables, then seeds the upstream zones.
+/// stats tables.
 #[cfg(not(test))]
 pub(crate) fn init_module(cf: &mut ngx_conf_t) -> ngx_int_t {
     if !log_handler::register(cf) {
-        return NGX_ERROR;
-    }
-
-    if initialize_upstream_zones_from_config().is_err() {
         return NGX_ERROR;
     }
 
@@ -825,44 +821,12 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_initialize_upstream_zones_seeds_zero_metrics() {
-        let _lock = GLOBAL_VTS_TEST_MUTEX
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        reset_manager();
-
-        // Before init: no per-server series.
-        let before = generate_vts_status_content(None, &Default::default(), &Default::default());
-        assert!(!before.contains("nginx_vts_upstream_"));
-
-        initialize_upstream_zones_for_testing();
-        let after = generate_vts_status_content(None, &Default::default(), &Default::default());
-
-        // Should now render the configured backend with zero counters.
-        assert!(after.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 0"));
-        assert!(after.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 0"));
-        assert!(after.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 0"));
-        // server_up is deliberately not asserted here. It is derived from a
-        // walk of the upstream group rather than from these counters, and this
-        // test has no group to walk; t/012.upstream_server_up.t covers it
-        // against a running nginx.
-        // All status-class buckets exist with 0.
-        for class in ["1xx", "2xx", "3xx", "4xx", "5xx"] {
-            let expected = format!(
-                "nginx_vts_upstream_requests_total{{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"{}\"}} 0",
-                class
-            );
-            assert!(after.contains(&expected), "missing {class}");
-        }
-    }
-
-    #[test]
     fn test_status_response_includes_help_and_type_headers() {
         let _lock = GLOBAL_VTS_TEST_MUTEX
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         reset_manager();
-        initialize_upstream_zones_for_testing();
+        update_upstream_zone_stats("backend", "127.0.0.1:8080", 94, 30, 1370, 615, 200);
 
         let content = generate_vts_status_content(None, &Default::default(), &Default::default());
         for header in [
@@ -882,27 +846,22 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_complete_status_flow_init_request_then_recorded() {
+    fn test_complete_status_flow_request_then_recorded() {
         let _lock = GLOBAL_VTS_TEST_MUTEX
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         reset_manager();
-        initialize_upstream_zones_for_testing();
 
-        // Step 1: fresh status → zero counters.
-        let first = generate_vts_status_content(None, &Default::default(), &Default::default());
-        assert!(first.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 0"));
-
-        // Step 2: simulate a 94ms request through the upstream.
+        // Step 1: simulate a 94ms request through the upstream.
         update_upstream_zone_stats("backend", "127.0.0.1:8080", 94, 30, 1370, 615, 200);
 
-        // Step 3: counters reflect the request.
-        let third = generate_vts_status_content(None, &Default::default(), &Default::default());
-        assert!(third.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 1"));
-        assert!(third.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 615"));
-        assert!(third.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 1370"));
-        assert!(third.contains("nginx_vts_upstream_request_seconds{upstream=\"backend\",backend=\"127.0.0.1:8080\"} 0.094"));
-        assert!(third.contains("nginx_vts_upstream_response_seconds{upstream=\"backend\",backend=\"127.0.0.1:8080\"} 0.030"));
+        // Step 2: counters reflect the request.
+        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        assert!(content.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 1"));
+        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 615"));
+        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 1370"));
+        assert!(content.contains("nginx_vts_upstream_request_seconds{upstream=\"backend\",backend=\"127.0.0.1:8080\"} 0.094"));
+        assert!(content.contains("nginx_vts_upstream_response_seconds{upstream=\"backend\",backend=\"127.0.0.1:8080\"} 0.030"));
     }
 
     #[test]
@@ -911,7 +870,6 @@ mod integration_tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         reset_manager();
-        initialize_upstream_zones_for_testing();
 
         // Three sequential LOG_PHASE-style calls with mixed statuses.
         let calls: &[(u64, u64, u64, u16)] = &[
@@ -947,7 +905,6 @@ mod integration_tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         reset_manager();
-        initialize_upstream_zones_for_testing();
 
         // 2 baseline 200s with extreme timings, then 8 mixed statuses.
         let scenarios: &[(u64, u64, u64, u16)] = &[
@@ -1117,62 +1074,6 @@ mod integration_tests {
         // As in the original, the cache section is left out entirely.
         assert!(!content.contains("nginx_vts_cache_"));
     }
-}
-
-/// Public function to initialize upstream zones for testing
-/// This simulates the nginx configuration parsing for ISSUE3.md
-pub fn initialize_upstream_zones_for_testing() {
-    if let Err(e) = initialize_upstream_zones_from_config() {
-        eprintln!("Failed to initialize upstream zones: {}", e);
-    }
-}
-
-/// Initialize upstream zones from nginx configuration
-/// Parses nginx.conf upstream blocks and creates zero-value statistics
-fn initialize_upstream_zones_from_config() -> Result<(), &'static str> {
-    {
-        let mut manager = match VTS_MANAGER.write() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        // Clear any existing data to start fresh
-        manager.stats.clear();
-        manager.upstream_zones.clear();
-
-        // For now, hard-code the upstream from ISSUE3.md nginx.conf
-        // TODO: Parse actual nginx configuration
-        manager.update_upstream_stats(
-            "backend",
-            "127.0.0.1:8080",
-            0, // request_time
-            0, // upstream_response_time
-            0, // bytes_sent
-            0, // bytes_received
-            0, // status_code (no actual request yet)
-        );
-
-        // Mark server as up (available)
-        if let Some(zone) = manager.get_upstream_zone_mut("backend") {
-            if let Some(server) = zone.servers.get_mut("127.0.0.1:8080") {
-                server.down = false;
-                // Reset all counters to 0 for initialization. The seed
-                // call above only exists to register the zone in the
-                // map; it must not leave any non-zero residue (avg
-                // computation divides by `*_counter`).
-                server.request_counter = 0;
-                server.in_bytes = 0;
-                server.out_bytes = 0;
-                server.request_time_total = 0;
-                server.request_time_counter = 0;
-                server.response_time_total = 0;
-                server.response_time_counter = 0;
-                server.response_buckets = [0; crate::upstream_stats::RESPONSE_TIME_BUCKET_COUNT];
-                server.request_buckets = [0; crate::upstream_stats::RESPONSE_TIME_BUCKET_COUNT];
-            }
-        }
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]

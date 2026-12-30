@@ -154,15 +154,17 @@ fn record_upstream_and_cache(
         return;
     };
 
-    // Get upstream name from the upstream configuration.  SAFETY: both
-    // hops point into the configuration pool, which outlives the
-    // request.
-    let upstream_name = unsafe {
-        u.conf
-            .as_ref()
-            .and_then(|conf| conf.upstream.as_ref())
-            .and_then(|uscf| as_key(&uscf.host))
-    };
+    // The group nginx picked for this request, rather than the one in the
+    // location's configuration (`u->conf->upstream`): with a variable in
+    // `proxy_pass` there is none in the configuration.
+    //
+    // It is null if the variable held an address or a name to resolve. Such
+    // a request is not counted against any upstream: the client may be able
+    // to choose the address, and so could fill the zone.
+    //
+    // SAFETY: `upstream` is either null or points into the configuration
+    // pool, which outlives the request.
+    let upstream_name = unsafe { u.upstream.as_ref().and_then(|uscf| as_key(&uscf.host)) };
 
     // Walk `r->upstream_states` so each upstream attempt is recorded
     // as its own sample.  For requests with no retry this is one

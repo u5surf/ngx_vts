@@ -134,7 +134,7 @@ impl HttpModule for Module {
         unsafe { &*ptr::addr_of!(ngx_http_vts_module) }
     }
 
-    /// Registers the log-phase handler and seeds the upstream zones.
+    /// Registers the log-phase handler.
     unsafe extern "C" fn postconfiguration(cf: *mut ngx_conf_t) -> ngx_int_t {
         // SAFETY: nginx passes a valid `cf` to postconfiguration.
         match unsafe { cf.as_mut() } {
