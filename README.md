@@ -320,6 +320,11 @@ zone. What still differs:
 - **Upstreams without a group** — a `proxy_pass` straight to an
   address is reported under its own name rather than the original's
   `upstream="::nogroups"`.
+- **Variables in `proxy_pass`** — a request is counted if the variable
+  names an `upstream` block. If it holds an address or a name to resolve,
+  the request is not counted against any upstream, where the original
+  uses `::nogroups`: a client may be able to choose the address, and so
+  could fill the zone.
 
 ## Directives
 

@@ -48,6 +48,7 @@ cpanm --notest Test::Nginx
 | `017.worker_death.t` | no original | a worker killed while it holds the lock of the zone does not stop the others, nor those a reload starts, and the counters are kept. Kills workers until the log of nginx says that one held the lock. Starts nginx itself, as `016` does |
 | `018.full_zone_reload.t` | no original | a zone that is full, and emptied of its status codes by one reload after another while requests are counted: no worker crashes, the slab allocator does not complain, the memory comes back and the counters are right. Starts nginx itself, as `016` does |
 | `019.upstream_worker_death.t` | no original | a worker killed while it reads the peers of an upstream group with a `zone` for `/status` does not stop the others from proxying to it. Kills workers until the log of nginx says that one held the mutex of that zone. Starts nginx itself, as `016` does |
+| `021.upstream_names.t` | no original | a request whose `proxy_pass` names the group in a variable is counted against that group, under the group's own name; an address given in a variable makes no entry; without a `vts_zone`, `/status` lists no upstream that the configuration does not have |
 
 ## What is not ported, and why
 
