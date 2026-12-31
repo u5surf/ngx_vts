@@ -362,8 +362,7 @@ unused, for an hour. So where `resolve` brings new addresses all the time, as
 with the pods of a headless Kubernetes Service, count the peers in use plus
 those replaced within an hour. A peer that comes back later starts from zero,
 which `rate()` and `increase()` take for a reset. One worker checks once a
-minute; with `master_process off` nothing is removed. Server zones stay for as
-long as the zone exists.
+minute. Server zones stay for as long as the zone exists.
 
 When a new key cannot be allocated (the slab pool is full), it is dropped
 and existing counters keep updating. The error log says so once, and again

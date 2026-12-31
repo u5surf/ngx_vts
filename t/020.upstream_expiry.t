@@ -41,10 +41,12 @@ my ($port, $dns_port) = (free_port('tcp'), free_port('udp'));
 # matter here, it is counted all the same.
 my ($first, $second) = ('127.0.0.1', '127.0.0.2');
 
-open my $fh, '>', "$dir/nginx.conf" or die "nginx.conf: $!";
-print $fh <<"_EOC_";
+sub write_conf {
+    my ($processes) = @_;
+    open my $fh, '>', "$dir/nginx.conf" or die "nginx.conf: $!";
+    print $fh <<"_EOC_";
 daemon off;
-worker_processes 2;
+$processes
 pid $dir/nginx.pid;
 error_log $dir/error.log notice;
 events { worker_connections 64; }
@@ -71,7 +73,8 @@ http {
     }
 }
 _EOC_
-close $fh;
+    close $fh;
+}
 
 # The body of the response, or undef when none came within three seconds.
 sub get {
@@ -173,24 +176,35 @@ sub skip_minutes {
 }
 skip_minutes(0);
 
-my $pid = fork // die "fork: $!";
-if (!$pid) {
-    $ENV{CLOCK_OFFSET_FILE} = "$dir/clock";
-    $ENV{$^O eq 'darwin' ? 'DYLD_INSERT_LIBRARIES' : 'LD_PRELOAD'} = $library;
-    open STDERR, '>', "$dir/stderr";
-    exec $nginx, '-p', $dir, '-c', "$dir/nginx.conf" or POSIX::_exit(127);
-}
+my $pid;
 
-END {
-    local $?;
-    stop_resolver();
+sub stop_nginx {
     if ($pid) {
+        local $?;
         kill 'TERM', $pid;
         waitpid $pid, 0;
+        undef $pid;
     }
 }
 
-wait_for(sub { defined get('/ok') }) or BAIL_OUT("$nginx did not start");
+sub start_nginx {
+    write_conf(@_);
+    $pid = fork // die "fork: $!";
+    if (!$pid) {
+        $ENV{CLOCK_OFFSET_FILE} = "$dir/clock";
+        $ENV{$^O eq 'darwin' ? 'DYLD_INSERT_LIBRARIES' : 'LD_PRELOAD'} = $library;
+        open STDERR, '>', "$dir/stderr";
+        exec $nginx, '-p', $dir, '-c', "$dir/nginx.conf" or POSIX::_exit(127);
+    }
+    wait_for(sub { defined get('/ok') }) or BAIL_OUT("$nginx did not start");
+}
+
+END {
+    stop_resolver();
+    stop_nginx();
+}
+
+start_nginx('worker_processes 2;');
 
 # /status has nothing on the group before one of its peers is used.
 start_resolver($first);
@@ -231,6 +245,17 @@ wait_for(sub { error_log() =~ /reconfiguring/ });
 ok(resolve_to($first), 'the first address is the peer after a reload');
 skip_minutes(65);
 is(counted($second), undef, 'counters are removed after a reload as well');
+
+# Without a master the only process does the work.
+stop_nginx();
+start_resolver($first);
+start_nginx('master_process off;');
+ok(wait_for(sub { (get('/proxy') // '') eq 'ok' }), 'a peer is used with master_process off');
+ok(resolve_to($second), 'another one replaces it');
+skip_minutes(50);
+ok(counted($first), 'its counters are still there after 50 minutes');
+skip_minutes(15);
+is(counted($first), undef, 'its counters are removed later');
 
 unlike(error_log(), qr/exited on signal (?!9\b)|\[(?:emerg|crit)\]/, 'no worker crashed');
 

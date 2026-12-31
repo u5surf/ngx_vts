@@ -25,18 +25,18 @@ const KEEP: Duration = Duration::from_secs(60 * 60);
 /// Starts the task in one worker. The worker that replaces it when it dies has
 /// the same number, and goes on with the work.
 ///
-/// There is none with `master_process off`: that process outlives the cycle on
-/// a reload, and would start one more task each time.
+/// With `master_process off` the only process does it. nginx calls this once
+/// there, and not again on a reload, so there is never more than one task.
 ///
 /// # Safety
 ///
 /// For nginx to call, as `init_process` of the module.
 pub unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
-    let is_first_worker = ngx_process() == NgxProcess::Worker(0);
+    let in_charge = matches!(ngx_process(), NgxProcess::Worker(0) | NgxProcess::Single);
     // SAFETY: nginx passes a valid cycle.
     let zone = unsafe { crate::module::shared_zone_of_cycle(&*cycle) };
 
-    if is_first_worker && zone.is_some() {
+    if in_charge && zone.is_some() {
         spawn(run()).detach();
     }
 
