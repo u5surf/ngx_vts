@@ -32,12 +32,16 @@ use std::alloc::Layout;
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
 #[cfg(not(test))]
+use std::collections::HashSet;
+#[cfg(not(test))]
 use std::ops::{Deref, DerefMut};
 use std::os::raw::c_void;
 #[cfg(not(test))]
 use std::ptr::NonNull;
 
 use crate::cache_stats::{CacheZoneStats, VtsCacheStats};
+#[cfg(not(test))]
+use crate::peers::PeerState;
 use crate::stats::{VtsRequestTimes, VtsResponseStats, VtsServerStats};
 #[cfg(not(test))]
 use crate::status_codes::MeasureStatusCodes;
@@ -184,6 +188,9 @@ pub struct UpstreamCounters {
     pub response_buckets: [u64; RESPONSE_TIME_BUCKET_COUNT],
     /// See [`UpstreamServerStats::request_buckets`].
     pub request_buckets: [u64; RESPONSE_TIME_BUCKET_COUNT],
+    /// When the peer was last used or seen in its group, as
+    /// `ngx_current_msec`.  See [`SharedZone::expire_upstreams`].
+    pub last_seen: ngx_msec_t,
 }
 
 impl UpstreamCounters {
@@ -203,7 +210,15 @@ impl UpstreamCounters {
             response_time_counter: 0,
             response_buckets: [0; RESPONSE_TIME_BUCKET_COUNT],
             request_buckets: [0; RESPONSE_TIME_BUCKET_COUNT],
+            last_seen: 0,
         }
+    }
+
+    /// Whether the peer has been gone for `keep`.  Another worker's clock can
+    /// be slightly ahead of `now`, which counts as no time at all.
+    fn expired(&self, now: ngx_msec_t, keep: ngx_msec_t) -> bool {
+        let idle = now.wrapping_sub(self.last_seen) as ngx_msec_int_t;
+        idle >= 0 && idle as ngx_msec_t >= keep
     }
 
     /// Populate the output-side `UpstreamServerStats` consumed by the
@@ -685,9 +700,12 @@ impl<'r> SharedZone<'r> {
         }
 
         let composite = upstream_key_bytes(upstream, server);
+        // SAFETY: only this process writes it, between events.
+        let now = unsafe { ngx_current_msec };
         let mut maps = self.lock();
 
         if let Some(entry) = maps.upstreams.get_mut(composite.as_slice()) {
+            entry.last_seen = now;
             entry.update(
                 request_time,
                 upstream_response_time,
@@ -699,6 +717,7 @@ impl<'r> SharedZone<'r> {
         }
 
         let mut counters = UpstreamCounters::new();
+        counters.last_seen = now;
         counters.update(
             request_time,
             upstream_response_time,
@@ -708,6 +727,38 @@ impl<'r> SharedZone<'r> {
         );
         if !insert(&mut maps.upstreams, &composite, counters) {
             self.log_full(maps);
+        }
+    }
+
+    /// Removes the counters of the peers that are not in `peers`, the peers of
+    /// all groups, and have neither been there nor been used for `keep`.
+    pub fn expire_upstreams(self, peers: &HashMap<(String, String), PeerState>, keep: ngx_msec_t) {
+        // Made before the lock is taken, to hold it for less long.
+        let present: HashSet<Vec<u8>> = peers
+            .keys()
+            .map(|(upstream, server)| upstream_key_bytes(upstream, server))
+            .collect();
+        // SAFETY: only this process writes it, between events.
+        let now = unsafe { ngx_current_msec };
+
+        let mut maps = self.lock();
+        let mut expired = Vec::new();
+
+        for (key, entry) in maps.upstreams.iter_mut() {
+            if present.contains(key.as_bytes()) {
+                entry.last_seen = now;
+            } else if entry.expired(now, keep) {
+                expired.push(key.as_bytes().to_vec());
+            }
+        }
+
+        for key in &expired {
+            maps.upstreams.remove(key.as_slice());
+        }
+
+        if !expired.is_empty() {
+            // There is room again: if the zone fills up once more, say so.
+            maps.full_logged = false;
         }
     }
 
@@ -1069,6 +1120,20 @@ mod tests {
         assert_eq!(c.request_buckets[9], 5); // le=5000
         assert_eq!(c.request_buckets[10], 5); // le=10000
                                               // 50_000 only shows up in the implicit +Inf bucket (= requests = 6).
+    }
+
+    #[test]
+    fn upstream_counters_expire_after_the_peer_was_last_seen() {
+        let mut c = UpstreamCounters::new();
+        c.last_seen = 1_000;
+        assert!(!c.expired(5_999, 5_000));
+        assert!(c.expired(6_000, 5_000));
+        // Seen by a worker whose clock is ahead.
+        assert!(!c.expired(999, 5_000));
+        // `ngx_current_msec` wraps around.
+        c.last_seen = ngx_msec_t::MAX - 99;
+        assert!(!c.expired(4_899, 5_000));
+        assert!(c.expired(4_900, 5_000));
     }
 
     #[test]

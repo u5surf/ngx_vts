@@ -26,6 +26,8 @@ use crate::prometheus::generate_vts_status_content;
 
 mod cache_stats;
 mod connection_stats;
+#[cfg(not(test))]
+mod expire;
 // The log-phase handler reads nginx symbols that only exist inside the nginx
 // binary, same as the module definition below.
 #[cfg(not(test))]

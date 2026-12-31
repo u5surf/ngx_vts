@@ -11,7 +11,8 @@ license = "MIT OR Apache-2.0"
 crate-type = ["cdylib"]
 
 [dependencies]
-ngx = { git = "https://github.com/nginx/ngx-rust" }
+# `async` is for the timer that `src/expire.rs` runs on.
+ngx = { git = "https://github.com/nginx/ngx-rust", features = ["async"] }
 # Direct dependency purely so `build.rs` receives the `DEP_NGINX_*`
 # metadata (Cargo passes it to direct dependents only).
 nginx-sys = { git = "https://github.com/nginx/ngx-rust" }
