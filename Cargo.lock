@@ -158,7 +158,7 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 [[package]]
 name = "nginx-sys"
 version = "0.5.0"
-source = "git+https://github.com/nginx/ngx-rust#ccd94ccad01acaab8a95e9802d1936b1fc9f43ec"
+source = "git+https://github.com/nginx/ngx-rust#8e0fe5524b127c50fdd63e0a2a26a9f6ae1195b1"
 dependencies = [
  "bindgen",
  "cc",
@@ -171,7 +171,7 @@ dependencies = [
 [[package]]
 name = "ngx"
 version = "0.5.0"
-source = "git+https://github.com/nginx/ngx-rust#ccd94ccad01acaab8a95e9802d1936b1fc9f43ec"
+source = "git+https://github.com/nginx/ngx-rust#8e0fe5524b127c50fdd63e0a2a26a9f6ae1195b1"
 dependencies = [
  "allocator-api2",
  "async-task",

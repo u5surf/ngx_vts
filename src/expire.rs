@@ -11,11 +11,8 @@
 use core::time::Duration;
 
 use ngx::async_::{sleep, spawn};
-use ngx::core::Status;
-use ngx::ffi::{
-    ngx_cycle, ngx_cycle_t, ngx_exiting, ngx_int_t, ngx_msec_t, ngx_process, ngx_worker,
-    NGX_PROCESS_WORKER,
-};
+use ngx::core::{ngx_process, NgxProcess, Status};
+use ngx::ffi::{ngx_cycle, ngx_cycle_t, ngx_exiting, ngx_int_t, ngx_msec_t};
 
 /// How often the peers are compared with the entries.
 const INTERVAL: Duration = Duration::from_secs(60);
@@ -35,13 +32,9 @@ const KEEP: Duration = Duration::from_secs(60 * 60);
 ///
 /// For nginx to call, as `init_process` of the module.
 pub unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
-    // SAFETY: nginx sets these before it calls this, and passes a valid cycle.
-    let (is_first_worker, zone) = unsafe {
-        (
-            ngx_process == NGX_PROCESS_WORKER as _ && ngx_worker == 0,
-            crate::module::shared_zone_of_cycle(&*cycle),
-        )
-    };
+    let is_first_worker = ngx_process() == NgxProcess::Worker(0);
+    // SAFETY: nginx passes a valid cycle.
+    let zone = unsafe { crate::module::shared_zone_of_cycle(&*cycle) };
 
     if is_first_worker && zone.is_some() {
         spawn(run()).detach();
