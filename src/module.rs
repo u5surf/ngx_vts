@@ -41,7 +41,7 @@ unsafe extern "C" {
     fn vts_init_shm_zone(shm_zone: *mut ngx_shm_zone_t, data: *mut c_void) -> ngx_int_t;
 }
 
-struct Module;
+pub(crate) struct Module;
 
 /// The smallest zone worth accepting. A zone this size is 16 slab pages where
 /// a page is 4k and only 16 where it is 64k, so the floor is stated in bytes
@@ -285,7 +285,7 @@ extern "C" fn vts_zone_directive(
             NGX_LOG_EMERG,
             cf,
             "invalid size of vts_zone \"{}\"",
-            unsafe { ngx::core::NgxStr::from_ngx_str(args[2]) }
+            args[2]
         );
         return ngx::core::NGX_CONF_ERROR;
     }
@@ -295,7 +295,7 @@ extern "C" fn vts_zone_directive(
             NGX_LOG_EMERG,
             cf,
             "vts_zone \"{}\" is too small, minimum 1m",
-            unsafe { ngx::core::NgxStr::from_ngx_str(args[1]) }
+            args[1]
         );
         return ngx::core::NGX_CONF_ERROR;
     }
@@ -363,17 +363,8 @@ extern "C" fn vts_measure_status_codes_directive(
 
     // SAFETY: NGX_CONF_1MORE guarantees at least two elements, allocated
     // from the configuration pool.
-    let args = unsafe { (*cf.args).as_slice() };
-    let parsed = MeasureStatusCodes::parse(
-        args[1..]
-            .iter()
-            // SAFETY: arguments point into the configuration pool.
-            .map(|arg| {
-                unsafe { ngx::core::NgxStr::from_ngx_str(*arg) }
-                    .to_str()
-                    .unwrap_or("")
-            }),
-    );
+    let args: &[ngx_str_t] = unsafe { (*cf.args).as_slice() };
+    let parsed = MeasureStatusCodes::parse(args[1..].iter().map(|arg| arg.to_str().unwrap_or("")));
 
     match parsed {
         Ok(measure) => {

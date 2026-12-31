@@ -15,12 +15,9 @@ use std::collections::HashMap;
 #[cfg(not(test))]
 use ngx::core::SlabPool;
 #[cfg(not(test))]
-use ngx::ffi::{
-    ngx_http_upstream_main_conf_t, ngx_http_upstream_module, ngx_http_upstream_rr_peers_t,
-    ngx_http_upstream_srv_conf_t,
-};
+use ngx::ffi::{ngx_http_upstream_rr_peers_t, ngx_http_upstream_srv_conf_t};
 #[cfg(not(test))]
-use ngx::http::HttpModuleConfExt;
+use ngx::http::{HttpModuleConfExt, HttpModuleMainConf, NgxHttpUpstreamModule};
 
 /// What the group says about one of its peers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,15 +44,8 @@ pub struct PeerState {
 pub fn collect(conf: &impl HttpModuleConfExt) -> HashMap<(String, String), PeerState> {
     let mut out = HashMap::new();
 
-    // SAFETY: nginx only writes the module during initialization, and what it
-    // keeps for it is a `ngx_http_upstream_main_conf_t`, which lives as long as
-    // the cycle.
-    let umcf = unsafe {
-        let module = &*std::ptr::addr_of!(ngx_http_upstream_module);
-        match conf.http_main_conf_unchecked::<ngx_http_upstream_main_conf_t>(module) {
-            Some(umcf) => umcf.as_ref(),
-            None => return out,
-        }
+    let Some(umcf) = NgxHttpUpstreamModule::main_conf(conf) else {
+        return out;
     };
 
     // SAFETY: `upstreams` is an array of `ngx_http_upstream_srv_conf_t *`
@@ -68,11 +58,7 @@ pub fn collect(conf: &impl HttpModuleConfExt) -> HashMap<(String, String), PeerS
             continue;
         };
 
-        // SAFETY: `host` is the group's name, allocated from the
-        // configuration pool.
-        let group = unsafe { ngx::core::NgxStr::from_ngx_str(uscf.host) }
-            .to_string_lossy()
-            .into_owned();
+        let group = String::from_utf8_lossy(uscf.host.as_bytes()).into_owned();
 
         let peers = uscf.peer.data as *mut ngx_http_upstream_rr_peers_t;
         // Set by `ngx_http_upstream_init_round_robin`, which every balancer of

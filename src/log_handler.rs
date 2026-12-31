@@ -13,35 +13,31 @@
 use ngx::core::Status;
 use ngx::ffi::*;
 use ngx::http::{
-    add_phase_handler, HttpModuleServerConf, HttpPhase, HttpRequestHandler, NgxHttpCoreModule,
-    Request,
+    add_phase_handler, HttpModule, HttpModuleServerConf, HttpPhase, HttpRequestHandler,
+    NgxHttpCoreModule, Request,
 };
 
+use crate::module::Module;
 use crate::shm::{SharedZone, VTS_MAX_KEY_BYTES};
 
 /// The zone a request is counted against when its `server_name` cannot
 /// be used as a key.
 const DEFAULT_SERVER_ZONE: &str = "_";
 
-/// Borrow an `ngx_str_t` as a `&str` usable as a table key.  `None` for
-/// empty, NULL-data, non-UTF-8, or over-long strings — every caller
-/// here treats those as "no value".
+/// Borrow the bytes of an nginx string as a `&str` usable as a table key.
+/// `None` for empty, non-UTF-8, or over-long strings — every caller here
+/// treats those as "no value".
 ///
 /// The length check is the same one the shared table applies in
 /// `SharedZone::record_*`: a longer key is refused there, so recognising it
 /// here lets the caller decide what to do instead of silently dropping
 /// the observation. It also keeps the process-local fallback maps from
 /// growing keys the shared table would never accept.
-///
-/// # Safety
-///
-/// `s` must be a valid `ngx_str_t` whose `data`/`len` describe memory
-/// that stays valid and unchanged for as long as `s` is borrowed.
-unsafe fn as_key(s: &ngx_str_t) -> Option<&str> {
-    if s.len == 0 || s.len > VTS_MAX_KEY_BYTES || s.data.is_null() {
+fn as_key(s: &[u8]) -> Option<&str> {
+    if s.is_empty() || s.len() > VTS_MAX_KEY_BYTES {
         return None;
     }
-    std::str::from_utf8(std::slice::from_raw_parts(s.data, s.len)).ok()
+    std::str::from_utf8(s).ok()
 }
 
 /// `off_t` counters are signed; clamp rather than wrap on the
@@ -73,16 +69,9 @@ impl HttpRequestHandler for VtsLogHandler {
         // exclude /status from server_zone counters here.  Otherwise
         // every scrape would inflate `nginx_vts_server_requests_total`
         // for whichever vhost hosts /status.  The slot holds a bare
-        // sentinel address, so we only test it for NULL and never
-        // dereference it.
-        //
-        // SAFETY: nginx allocates `ctx` with one slot per module and
-        // only writes this static during initialization.
-        let ctx = unsafe {
-            let module = &*std::ptr::addr_of!(crate::module::ngx_http_vts_module);
-            *r.ctx.add(module.ctx_index)
-        };
-        if !ctx.is_null() {
+        // sentinel address, so we only test whether it is set;
+        // as a `()` there is nothing behind it to read.
+        if req.get_module_ctx::<()>(Module::module()).is_some() {
             return Status::NGX_DECLINED;
         }
 
@@ -93,7 +82,7 @@ impl HttpRequestHandler for VtsLogHandler {
         let zone = crate::module::shared_zone(r);
 
         record_server_zone(zone, r, request_time);
-        record_upstream_and_cache(zone, r, request_time);
+        record_upstream_and_cache(zone, req, request_time);
 
         Status::NGX_DECLINED
     }
@@ -114,10 +103,8 @@ fn record_server_zone(zone: Option<SharedZone<'_>>, r: &ngx_http_request_t, requ
     // A name too long to be a key falls back to the default zone
     // instead of being dropped: a counter that reads high is easier to
     // notice than one that silently stops. See `t/011.long_names.t`.
-    // SAFETY: `server_name` points into the configuration pool, which
-    // outlives every request.
     let server_zone = NgxHttpCoreModule::server_conf(r)
-        .and_then(|cscf| unsafe { as_key(&cscf.server_name) })
+        .and_then(|cscf| as_key(cscf.server_name.as_bytes()))
         .unwrap_or(DEFAULT_SERVER_ZONE);
 
     let status = match r.headers_out.status {
@@ -144,11 +131,8 @@ fn record_server_zone(zone: Option<SharedZone<'_>>, r: &ngx_http_request_t, requ
 
 /// Upstream and cache updates, performed only when the request went
 /// through the upstream framework.
-fn record_upstream_and_cache(
-    zone: Option<SharedZone<'_>>,
-    r: &ngx_http_request_t,
-    request_time: u64,
-) {
+fn record_upstream_and_cache(zone: Option<SharedZone<'_>>, req: &Request, request_time: u64) {
+    let r: &ngx_http_request_t = req.as_ref();
     // SAFETY: `upstream` is either null or owned by this request.
     let Some(u) = (unsafe { r.upstream.as_ref() }) else {
         return;
@@ -164,7 +148,11 @@ fn record_upstream_and_cache(
     //
     // SAFETY: `upstream` is either null or points into the configuration
     // pool, which outlives the request.
-    let upstream_name = unsafe { u.upstream.as_ref().and_then(|uscf| as_key(&uscf.host)) };
+    let upstream_name = unsafe {
+        u.upstream
+            .as_ref()
+            .and_then(|uscf| as_key(uscf.host.as_bytes()))
+    };
 
     // Walk `r->upstream_states` so each upstream attempt is recorded
     // as its own sample.  For requests with no retry this is one
@@ -178,16 +166,9 @@ fn record_upstream_and_cache(
     // Entries whose `peer` is NULL or empty are skipped: that's the
     // cache-HIT path where `r->upstream` exists but no peer was ever
     // contacted, plus init-time slots before peer selection.
-    // SAFETY: `upstream_states` is either null or an array owned by
-    // this request, holding `ngx_http_upstream_state_t` elements.
-    let states = unsafe { r.upstream_states.as_ref().map(|a| a.as_slice()) };
-
-    if let (Some(upstream_name), Some(states)) = (upstream_name, states) {
-        let states: &[ngx_http_upstream_state_t] = states;
-        for st in states {
-            // SAFETY: `peer` is either null or points into the
-            // request's pool.
-            let Some(peer) = (unsafe { st.peer.as_ref().and_then(|p| as_key(p)) }) else {
+    if let Some(upstream_name) = upstream_name {
+        for st in req.upstream_states() {
+            let Some(peer) = st.peer().and_then(|p| as_key(p.as_bytes())) else {
                 continue;
             };
 
@@ -235,8 +216,11 @@ fn record_cache(zone: Option<SharedZone<'_>>, u: &ngx_http_upstream_t, r: &ngx_h
     let Some(fc) = (unsafe { r.cache.as_ref().and_then(|c| c.file_cache.as_ref()) }) else {
         return;
     };
-    let Some(cache_name) = (unsafe { fc.shm_zone.as_ref().and_then(|z| as_key(&z.shm.name)) })
-    else {
+    let Some(cache_name) = (unsafe {
+        fc.shm_zone
+            .as_ref()
+            .and_then(|z| as_key(z.shm.name.as_bytes()))
+    }) else {
         return;
     };
 

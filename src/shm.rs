@@ -22,8 +22,10 @@ use ngx::allocator::{allocate, AllocError, Allocator};
 #[cfg(not(test))]
 use ngx::collections::RbTreeMap;
 #[cfg(not(test))]
-use ngx::core::{slab::LockedSlabPool, NgxStr, NgxString, SlabPool};
+use ngx::core::{slab::LockedSlabPool, NgxString, SlabPool};
 use ngx::ffi::*;
+#[cfg(not(test))]
+use ngx::log::ngx_cycle_log;
 #[cfg(not(test))]
 use ngx::ngx_log_error;
 #[cfg(not(test))]
@@ -597,10 +599,8 @@ impl<'r> SharedZone<'r> {
         }
         drop(maps);
 
-        // SAFETY: a worker always has a cycle, and its log.
-        let log = unsafe { (*ngx_cycle).log };
-        // SAFETY: the name lives as long as the zone.
-        let name = unsafe { NgxStr::from_ngx_str(self.zone.shm.name) };
+        let log = ngx_cycle_log().as_ptr();
+        let name = self.zone.shm.name;
         ngx_log_error!(
             NGX_LOG_ERR,
             log,
