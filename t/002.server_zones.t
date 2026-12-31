@@ -10,7 +10,7 @@
 use Test::Nginx::Socket;
 
 repeat_each(1);
-plan tests => 18;
+plan tests => 24;
 no_shuffle();
 run_tests();
 
@@ -86,4 +86,21 @@ __DATA__
 [
     qr/this pattern is never in the body/,
     qr/host="not-configured\.invalid"/,
+]
+
+
+
+=== TEST 5: a scrape is not counted against the zone that serves it
+--- http_config
+    vts_zone main 1m;
+--- config
+    location /hello  { return 200 "hello"; }
+    location /status { vts_status; }
+--- request eval
+['GET /hello', 'GET /status', 'GET /status']
+--- response_body_like eval
+[
+    qr/\Ahello\z/,
+    qr/nginx_vts_server_requests_total\{host="localhost",code="2xx"\} 1$/m,
+    qr/nginx_vts_server_requests_total\{host="localhost",code="2xx"\} 1$/m,
 ]
