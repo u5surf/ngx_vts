@@ -30,6 +30,7 @@ cpanm --notest Test::Nginx
 | file | ported from | what it checks |
 | --- | --- | --- |
 | `001.status_prometheus.t` | `022.display_prometheus.t` | `/status` serves Prometheus text; `HELP`/`TYPE` on every family |
+| `023.redirected_upstream.t` | no original | a request that `error_page` or `X-Accel-Redirect` sends on to another upstream is counted against each upstream for the attempts made there, and only once |
 | `002.server_zones.t` | `001.display_json.t`, `030.display_html_uri.t` | request, byte and status-class counters per server zone; an unknown `Host` does not create a zone; a scrape of `/status` is not counted |
 | `003.upstream_peers.t` | `024.upstream_check.t`, `027.upstream_zone_peers.t` | per-peer request, byte and status-class counters; every peer of a group gets its own series |
 | `004.histogram_buckets.t` | `023.histogram_buckets.t` | `_bucket{le=…}`, `+Inf`, `_sum`, `_count`, and the `histogram` type declaration; the upstream request histogram includes sending the response, the response histogram does not |
