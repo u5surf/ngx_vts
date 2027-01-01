@@ -119,6 +119,8 @@ model without nginx.
 - **Cache size gauges** per cache zone — `proxy_cache_path max_size=…`
   and current on-disk usage (`sh->size × bsize`) exposed as
   `nginx_vts_cache_usage_bytes{cache_size="max"}` and `{cache_size="used"}`.
+  Both are read from the cache on each scrape, so they follow what the
+  cache manager removes and include caches that no request has used.
 - **Shared zone accounting** — `nginx_vts_main_shm_usage_bytes` with
   `shared="max_size"`, `"used_size"`, `"used_node"` and `"free_size"`, so a
   full zone can be told from an idle one. `free_size` comes from the slab's

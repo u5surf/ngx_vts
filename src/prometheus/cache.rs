@@ -9,8 +9,8 @@ use crate::cache_stats::CacheZoneStats;
 impl PrometheusFormatter {
     /// Format cache statistics to Prometheus metrics.
     ///
-    /// Renders nothing when no cache zone has been used, as the original
-    /// leaves the whole section out.
+    /// Renders nothing without a cache, as the original leaves the whole
+    /// section out.
     pub fn format_cache_stats(&self, cache_zones: &HashMap<String, CacheZoneStats>) -> String {
         let mut output = String::new();
         if cache_zones.is_empty() {
@@ -46,11 +46,14 @@ impl PrometheusFormatter {
              # TYPE {prefix}cache_usage_bytes gauge\n"
         ));
         for zone_stats in cache_zones.values() {
+            let Some(size) = &zone_stats.size else {
+                continue;
+            };
             let zone = label::escape(&zone_stats.name);
             output.push_str(&format!(
                 "{prefix}cache_usage_bytes{{cache_zone=\"{zone}\",cache_size=\"max\"}} {}\n\
                  {prefix}cache_usage_bytes{{cache_zone=\"{zone}\",cache_size=\"used\"}} {}\n",
-                zone_stats.size.max_size, zone_stats.size.used_size
+                size.max_size, size.used_size
             ));
         }
         output.push('\n');
@@ -62,6 +65,7 @@ impl PrometheusFormatter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache_stats::VtsCacheSizeStats;
 
     #[test]
     fn empty_cache_zones_render_nothing() {
@@ -77,11 +81,12 @@ mod tests {
         let mut zone = CacheZoneStats::new("test_cache");
         zone.cache.hit = 7;
         zone.cache.miss = 3;
-        zone.size.max_size = 1_048_576;
-        zone.size.used_size = 524_288;
+        zone.size = Some(VtsCacheSizeStats::new(1_048_576, 524_288));
         zones.insert("test_cache".into(), zone);
+        zones.insert("removed".into(), CacheZoneStats::new("removed"));
 
         let out = PrometheusFormatter::new().format_cache_stats(&zones);
+        assert!(!out.contains("cache_zone=\"removed\",cache_size"));
         assert!(out.contains("# TYPE nginx_vts_cache_usage_bytes gauge"));
         assert!(out.contains("# TYPE nginx_vts_cache_requests_total counter"));
         assert!(out.contains(
