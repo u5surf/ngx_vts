@@ -126,11 +126,10 @@ decide which list a peer came from.
 
 **A peer that leaves the group is not marked.** The original sets `weight: 0`
 on a peer the group no longer holds, which distinguishes it from one that is
-merely idle. Here the counters simply stay as they were. The numbers are kept
-either way - `009.upstream_resolve.t` asserts that - but nothing says the
-address is gone. The group walk does not close this either: a departed peer is
-no longer in the list, so it gets no `server_up` and its stale counters stand
-alone.
+merely idle. Here the counters stay as they were for an hour after the peer was
+last in the group or used, and are then removed: `009.upstream_resolve.t` and
+`020.upstream_expiry.t` hold that. Until then nothing says the address is gone,
+except that it has no `server_up` any more.
 
 **Key lengths, for the record.** The wrapper copies names into 255-byte
 buffers. A peer address longer than that is skipped; in practice nothing
