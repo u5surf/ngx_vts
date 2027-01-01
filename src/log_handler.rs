@@ -17,6 +17,7 @@ use ngx::http::{
     NgxHttpCoreModule, Request,
 };
 
+use crate::attempts::Owners;
 use crate::module::Module;
 use crate::shm::{SharedZone, VTS_MAX_KEY_BYTES};
 
@@ -46,6 +47,58 @@ fn to_u64(v: off_t) -> u64 {
     v.max(0) as u64
 }
 
+/// What [`crate::attempts`] knows a request by.
+fn request_id(r: &ngx_http_request_t) -> usize {
+    core::ptr::from_ref(r).addr()
+}
+
+/// The upstream `r` is at, or was at last.
+fn upstream(r: &ngx_http_request_t) -> Option<&ngx_http_upstream_t> {
+    // SAFETY: `upstream` is either null or owned by this request.
+    unsafe { r.upstream.as_ref() }
+}
+
+/// The group nginx picked for this request, rather than the one in the
+/// location's configuration (`u->conf->upstream`): with a variable in
+/// `proxy_pass` there is none in the configuration.
+///
+/// `None` if the variable held an address or a name to resolve. Such a request
+/// is not counted against any upstream: the client may be able to choose the
+/// address, and so could fill the zone.
+fn upstream_name(u: &ngx_http_upstream_t) -> Option<&str> {
+    // SAFETY: `upstream` is either null or points into the configuration
+    // pool, which outlives the request.
+    unsafe { u.upstream.as_ref() }.and_then(|uscf| as_key(uscf.host.as_bytes()))
+}
+
+/// Notes the upstream of a request that comes by again after a redirect.
+///
+/// Every redirect passes this phase before the next upstream replaces the one
+/// in the request.
+pub(crate) struct VtsRedirectHandler;
+
+impl HttpRequestHandler for VtsRedirectHandler {
+    const PHASE: HttpPhase = HttpPhase::PreContent;
+    type Output = Status;
+
+    fn handler(req: &mut Request) -> Status {
+        let r: &ngx_http_request_t = req.as_ref();
+
+        if let Some(u) = upstream(r) {
+            if req.is_main() {
+                let attempts = req.upstream_states().len();
+                crate::attempts::note_redirect(request_id(r), attempts, upstream_name(u));
+            }
+        }
+
+        Status::NGX_DECLINED
+    }
+
+    fn name() -> &'static str {
+        "vts redirect"
+    }
+}
+
 pub(crate) struct VtsLogHandler;
 
 impl HttpRequestHandler for VtsLogHandler {
@@ -63,6 +116,7 @@ impl HttpRequestHandler for VtsLogHandler {
         }
 
         let r: &ngx_http_request_t = req.as_ref();
+        let redirected = crate::attempts::take(request_id(r));
 
         // Skip Prometheus scrapes: the vts_status content handler sets
         // a non-NULL ctx on the request before rendering, which lets us
@@ -82,7 +136,7 @@ impl HttpRequestHandler for VtsLogHandler {
         let zone = crate::module::shared_zone(r);
 
         record_server_zone(zone, r, request_time);
-        record_upstream_and_cache(zone, req, request_time);
+        record_upstream_and_cache(zone, req, request_time, &redirected);
 
         Status::NGX_DECLINED
     }
@@ -131,28 +185,18 @@ fn record_server_zone(zone: Option<SharedZone<'_>>, r: &ngx_http_request_t, requ
 
 /// Upstream and cache updates, performed only when the request went
 /// through the upstream framework.
-fn record_upstream_and_cache(zone: Option<SharedZone<'_>>, req: &Request, request_time: u64) {
+fn record_upstream_and_cache(
+    zone: Option<SharedZone<'_>>,
+    req: &Request,
+    request_time: u64,
+    redirected: &Owners,
+) {
     let r: &ngx_http_request_t = req.as_ref();
-    // SAFETY: `upstream` is either null or owned by this request.
-    let Some(u) = (unsafe { r.upstream.as_ref() }) else {
+    let Some(u) = upstream(r) else {
         return;
     };
 
-    // The group nginx picked for this request, rather than the one in the
-    // location's configuration (`u->conf->upstream`): with a variable in
-    // `proxy_pass` there is none in the configuration.
-    //
-    // It is null if the variable held an address or a name to resolve. Such
-    // a request is not counted against any upstream: the client may be able
-    // to choose the address, and so could fill the zone.
-    //
-    // SAFETY: `upstream` is either null or points into the configuration
-    // pool, which outlives the request.
-    let upstream_name = unsafe {
-        u.upstream
-            .as_ref()
-            .and_then(|uscf| as_key(uscf.host.as_bytes()))
-    };
+    let upstream_name = upstream_name(u);
 
     // Walk `r->upstream_states` so each upstream attempt is recorded
     // as its own sample.  For requests with no retry this is one
@@ -166,23 +210,27 @@ fn record_upstream_and_cache(zone: Option<SharedZone<'_>>, req: &Request, reques
     // Entries whose `peer` is NULL or empty are skipped: that's the
     // cache-HIT path where `r->upstream` exists but no peer was ever
     // contacted, plus init-time slots before peer selection.
-    if let Some(upstream_name) = upstream_name {
-        for st in req.upstream_states() {
-            let Some(peer) = st.peer().and_then(|p| as_key(p.as_bytes())) else {
-                continue;
-            };
+    //
+    // An attempt made before a redirect to another upstream is recorded
+    // against the one it was made for.
+    for (i, st) in req.upstream_states().iter().enumerate() {
+        let Some(upstream_name) = redirected.upstream(i, upstream_name) else {
+            continue;
+        };
+        let Some(peer) = st.peer().and_then(|p| as_key(p.as_bytes())) else {
+            continue;
+        };
 
-            crate::track_upstream_request(
-                zone,
-                upstream_name,
-                peer,
-                request_time,
-                st.response_time as u64,
-                to_u64(st.bytes_sent),
-                to_u64(st.bytes_received),
-                st.status as u16,
-            );
-        }
+        crate::track_upstream_request(
+            zone,
+            upstream_name,
+            peer,
+            request_time,
+            st.response_time as u64,
+            to_u64(st.bytes_sent),
+            to_u64(st.bytes_received),
+            st.status as u16,
+        );
     }
 
     #[cfg(ngx_feature = "http_cache")]
@@ -232,9 +280,10 @@ fn record_cache(zone: Option<SharedZone<'_>>, u: &ngx_http_upstream_t, r: &ngx_h
     crate::track_cache_status(zone, cache_name, cache_status as u8, max_size, used_size);
 }
 
-/// Register the LOG_PHASE handler.  Must be called from the module's
+/// Register the handlers.  Must be called from the module's
 /// `postconfiguration`.
 ///
 pub(crate) fn register(cf: &mut ngx_conf_t) -> bool {
-    add_phase_handler::<VtsLogHandler>(cf).is_ok()
+    add_phase_handler::<VtsRedirectHandler>(cf).is_ok()
+        && add_phase_handler::<VtsLogHandler>(cf).is_ok()
 }

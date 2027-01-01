@@ -24,6 +24,7 @@ static GLOBAL_VTS_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 use crate::prometheus::generate_vts_status_content;
 
+mod attempts;
 mod cache_stats;
 mod connection_stats;
 #[cfg(not(test))]
