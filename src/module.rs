@@ -21,15 +21,15 @@ use core::ptr::{self, NonNull};
 
 use ngx::core::Status;
 use ngx::ffi::{
-    ngx_command_t, ngx_conf_set_flag_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_http_module_t,
-    ngx_http_request_t, ngx_int_t, ngx_module_t, ngx_parse_size, ngx_shared_memory_add,
-    ngx_shm_zone_t, ngx_str_t, NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_NOARGS, NGX_CONF_TAKE2,
-    NGX_CONF_UNSET, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET, NGX_HTTP_MAIN_CONF,
-    NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF, NGX_LOG_EMERG,
+    ngx_command_t, ngx_conf_t, ngx_cycle_t, ngx_http_module_t, ngx_http_request_t, ngx_int_t,
+    ngx_module_t, ngx_parse_size, ngx_shared_memory_add, ngx_shm_zone_t, ngx_str_t, NGX_CONF_1MORE,
+    NGX_CONF_FLAG, NGX_CONF_NOARGS, NGX_CONF_TAKE2, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
+    NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF,
+    NGX_LOG_EMERG, NGX_LOG_WARN,
 };
 use ngx::http::{
-    self, HttpModule, HttpModuleConfExt, HttpModuleLocationConf, HttpModuleMainConf, Merge,
-    MergeConfigError, NgxHttpCoreModule,
+    self, HttpModule, HttpModuleConfExt, HttpModuleLocationConf, HttpModuleMainConf,
+    NgxHttpCoreModule,
 };
 use ngx::{http_request_handler, ngx_conf_log_error, ngx_string};
 
@@ -48,29 +48,6 @@ pub(crate) struct Module;
 /// rather than pages deliberately: it is a guard against a typo, not a
 /// guarantee that the zone will hold a given number of nodes.
 const MIN_ZONE_SIZE: isize = 1024 * 1024;
-
-/// Per-location configuration.
-///
-/// `enable` is an `ngx_flag_t` rather than a `bool` because
-/// `ngx_conf_set_flag_slot` writes one at the offset the command table names,
-/// and it starts at `NGX_CONF_UNSET` so that `merge` can tell "not set here"
-/// from "set to off".
-#[derive(Debug)]
-pub struct LocConf {
-    pub enable: ngx_flag_t,
-}
-
-impl Default for LocConf {
-    fn default() -> Self {
-        Self {
-            enable: NGX_CONF_UNSET,
-        }
-    }
-}
-
-unsafe impl HttpModuleLocationConf for Module {
-    type LocationConf = LocConf;
-}
 
 /// `http`-level configuration.
 #[derive(Debug, Default)]
@@ -115,19 +92,6 @@ pub(crate) unsafe fn shared_zone_of_cycle(cycle: &ngx_cycle_t) -> Option<SharedZ
     unsafe { SharedZone::from_shm_zone(zone.as_ref()) }
 }
 
-impl Merge for LocConf {
-    fn merge(&mut self, prev: &LocConf) -> Result<(), MergeConfigError> {
-        if self.enable == NGX_CONF_UNSET {
-            self.enable = if prev.enable == NGX_CONF_UNSET {
-                0
-            } else {
-                prev.enable
-            };
-        }
-        Ok(())
-    }
-}
-
 impl HttpModule for Module {
     fn module() -> &'static ngx_module_t {
         // SAFETY: nginx only writes this static during initialization.
@@ -164,9 +128,9 @@ static mut NGX_HTTP_VTS_COMMANDS: [ngx_command_t; 5] = [
     ngx_command_t {
         name: ngx_string!("vts_upstream_stats"),
         type_: NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG,
-        set: Some(ngx_conf_set_flag_slot),
+        set: Some(vts_upstream_stats_directive),
         conf: NGX_HTTP_LOC_CONF_OFFSET,
-        offset: core::mem::offset_of!(LocConf, enable),
+        offset: 0,
         post: ptr::null_mut(),
     },
     ngx_command_t {
@@ -187,8 +151,8 @@ static NGX_HTTP_VTS_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     init_main_conf: None,
     create_srv_conf: None,
     merge_srv_conf: None,
-    create_loc_conf: Some(Module::create_loc_conf),
-    merge_loc_conf: Some(Module::merge_loc_conf),
+    create_loc_conf: None,
+    merge_loc_conf: None,
 };
 
 /// The module itself.
@@ -340,6 +304,39 @@ extern "C" fn vts_status_directive(
         return ngx::core::NGX_CONF_ERROR;
     };
     clcf.handler = Some(ngx_http_vts_status_handler);
+
+    ngx::core::NGX_CONF_OK
+}
+
+/// `vts_upstream_stats on | off`
+///
+/// Has no effect. `off` gets a warning, as the peers are counted all the same.
+extern "C" fn vts_upstream_stats_directive(
+    cf: *mut ngx_conf_t,
+    _cmd: *mut ngx_command_t,
+    _conf: *mut c_void,
+) -> *mut c_char {
+    // SAFETY: configuration handlers always receive a valid `cf`, and
+    // NGX_CONF_FLAG guarantees two elements, allocated from the configuration
+    // pool.
+    let (cf, args): (_, &[ngx_str_t]) = unsafe { (&mut *cf, (*(*cf).args).as_slice()) };
+    let value = args[1].as_bytes();
+
+    if value.eq_ignore_ascii_case(b"off") {
+        ngx_conf_log_error!(
+            NGX_LOG_WARN,
+            cf,
+            "\"vts_upstream_stats off\" has no effect, upstream peers are always counted"
+        );
+    } else if !value.eq_ignore_ascii_case(b"on") {
+        ngx_conf_log_error!(
+            NGX_LOG_EMERG,
+            cf,
+            "invalid value \"{}\" in \"vts_upstream_stats\" directive, it must be \"on\" or \"off\"",
+            args[1]
+        );
+        return ngx::core::NGX_CONF_ERROR;
+    }
 
     ngx::core::NGX_CONF_OK
 }
