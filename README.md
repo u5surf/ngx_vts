@@ -147,7 +147,7 @@ model without nginx.
 
 - Rust 1.85 or later (ngx-rust, taken from its git repository, uses
   edition 2024).
-- nginx source tree (any 1.24+ release; CI is pinned to 1.30.1).
+- nginx source tree (any 1.24+ release; CI tests 1.30.9 and 1.31.11).
 - A C compiler (`cc` / `clang`).
 - pcre2 and zlib headers for the nginx build.
 
