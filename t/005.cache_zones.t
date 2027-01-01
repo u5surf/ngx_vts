@@ -18,8 +18,11 @@ use Test::Nginx::Socket;
 our $run = $$;
 
 repeat_each(1);
-plan tests => 24;
+plan tests => 34;
 no_shuffle();
+
+# The cache manager, which removes what has expired, is a process of its own.
+master_on();
 run_tests();
 
 __DATA__
@@ -164,3 +167,50 @@ __DATA__
     qr/origin/,
     qr/cache_zone="cache_five".*\n(.*\n)*.*cache_zone="cache_six"/,
 ]
+
+
+
+=== TEST 6: the usage goes down when the cache manager removes what has expired
+The manager looks again 10s after it has found the cache empty, so /wait takes 12s.
+--- http_config eval
+"    vts_zone main 1m;
+    proxy_cache_path /tmp/vts_t005_$::run\_g levels=1:2 keys_zone=cache_seven:2m inactive=1s max_size=4m;
+
+    server {
+        listen 1985;
+        location / { return 200 \"origin\"; }
+    }
+    upstream backend { server 127.0.0.1:1985; }"
+--- config eval
+'
+    location /c {
+        proxy_cache cache_seven;
+        proxy_cache_valid 200 10s;
+        proxy_pass http://backend/;
+    }
+    location /wait { limit_rate 100; return 200 "' . ('w' x 1200) . '"; }
+    location /status { vts_status; }
+'
+--- request eval
+['GET /c', 'GET /status', 'GET /wait', 'GET /status']
+--- timeout: 20
+--- response_body_like eval
+[
+    qr/origin/,
+    qr/cache_zone="cache_seven",cache_size="used"\} [1-9]\d*\n/,
+    qr/w/,
+    qr/cache_zone="cache_seven",cache_size="used"\} 0\n/,
+]
+
+
+
+=== TEST 7: a cache that no request has used is listed
+--- http_config eval
+"    vts_zone main 1m;
+    proxy_cache_path /tmp/vts_t005_$::run\_h levels=1:2 keys_zone=cache_eight:2m inactive=1m max_size=4m;"
+--- config
+    location /status { vts_status; }
+--- request
+GET /status
+--- response_body_like
+(?s)cache_zone="cache_eight",status="hit"\} 0\n.*cache_zone="cache_eight",cache_size="max"\} 4194304\n.*cache_zone="cache_eight",cache_size="used"\} 0\n
