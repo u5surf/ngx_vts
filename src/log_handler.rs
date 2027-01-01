@@ -17,7 +17,7 @@ use ngx::http::{
     NgxHttpCoreModule, Request,
 };
 
-use crate::attempts::Owners;
+use crate::attempts::Earlier;
 use crate::module::Module;
 use crate::shm::{SharedZone, VTS_MAX_KEY_BYTES};
 
@@ -52,6 +52,11 @@ fn request_id(r: &ngx_http_request_t) -> usize {
     core::ptr::from_ref(r).addr()
 }
 
+/// What [`crate::attempts`] knows an upstream of a request by.
+fn upstream_id(u: &ngx_http_upstream_t) -> usize {
+    core::ptr::from_ref(u).addr()
+}
+
 /// The upstream `r` is at, or was at last.
 fn upstream(r: &ngx_http_request_t) -> Option<&ngx_http_upstream_t> {
     // SAFETY: `upstream` is either null or owned by this request.
@@ -71,7 +76,8 @@ fn upstream_name(u: &ngx_http_upstream_t) -> Option<&str> {
     unsafe { u.upstream.as_ref() }.and_then(|uscf| as_key(uscf.host.as_bytes()))
 }
 
-/// Notes the upstream of a request that comes by again after a redirect.
+/// Notes the upstream and the cache of a request that comes by again after a
+/// redirect.
 ///
 /// Every redirect passes this phase before the next upstream replaces the one
 /// in the request.
@@ -88,6 +94,10 @@ impl HttpRequestHandler for VtsRedirectHandler {
             if req.is_main() {
                 let attempts = req.upstream_states().len();
                 crate::attempts::note_redirect(request_id(r), attempts, upstream_name(u));
+
+                if let Some((cache, status)) = cache_use(u, r) {
+                    crate::attempts::note_cache(request_id(r), upstream_id(u), cache, status);
+                }
             }
         }
 
@@ -189,7 +199,7 @@ fn record_upstream_and_cache(
     zone: Option<SharedZone<'_>>,
     req: &Request,
     request_time: u64,
-    redirected: &Owners,
+    redirected: &Earlier,
 ) {
     let r: &ngx_http_request_t = req.as_ref();
     let Some(u) = upstream(r) else {
@@ -233,37 +243,46 @@ fn record_upstream_and_cache(
         );
     }
 
-    #[cfg(ngx_feature = "http_cache")]
-    record_cache(zone, u, r);
+    for (cache, status) in redirected.caches() {
+        crate::track_cache_status(zone, cache, status);
+    }
+    if !redirected.has_cache_of(upstream_id(u)) {
+        if let Some((cache, status)) = cache_use(u, r) {
+            crate::track_cache_status(zone, cache, status);
+        }
+    }
 }
 
-/// Record a `$upstream_cache_status` observation.
+/// The name of the cache `r` used at `u`, and its `$upstream_cache_status`.
 ///
-/// `cache_status == 0` means the request did not consult any cache (no
-/// `proxy_cache` configured, or the request bypassed cache lookup
-/// before nginx assigned a status).  Cache zone name is the shared
+/// `None` if it did not consult any cache.  The name is that of the shared
 /// memory zone declared by `proxy_cache_path ... keys_zone=NAME:SIZE`.
+///
+/// A redirect to a URI clears `r->cache`.  The configuration still has the
+/// cache then, unless `proxy_cache` holds a variable.
 #[cfg(ngx_feature = "http_cache")]
-fn record_cache(zone: Option<SharedZone<'_>>, u: &ngx_http_upstream_t, r: &ngx_http_request_t) {
-    let cache_status = u.cache_status();
-    if cache_status == 0 {
-        return;
+fn cache_use<'a>(u: &'a ngx_http_upstream_t, r: &'a ngx_http_request_t) -> Option<(&'a str, u8)> {
+    let status = u.cache_status() as u8;
+    if status == 0 {
+        return None;
     }
 
-    // SAFETY: each hop is null-checked, and the file cache and its zone
-    // live for the cycle.
-    let Some(fc) = (unsafe { r.cache.as_ref().and_then(|c| c.file_cache.as_ref()) }) else {
-        return;
-    };
-    let Some(cache_name) = (unsafe {
-        fc.shm_zone
-            .as_ref()
-            .and_then(|z| as_key(z.shm.name.as_bytes()))
-    }) else {
-        return;
+    // SAFETY: each hop is null-checked, and the file cache, the configuration
+    // and the zone live for the cycle.  With a status, `cache_zone` is set up.
+    let zone = unsafe {
+        match r.cache.as_ref().and_then(|c| c.file_cache.as_ref()) {
+            Some(file_cache) => file_cache.shm_zone.as_ref(),
+            None => u.conf.as_ref().and_then(|conf| conf.cache_zone.as_ref()),
+        }
     };
 
-    crate::track_cache_status(zone, cache_name, cache_status as u8);
+    Some((as_key(zone?.shm.name.as_bytes())?, status))
+}
+
+/// An nginx built without the cache has none.
+#[cfg(not(ngx_feature = "http_cache"))]
+fn cache_use<'a>(_: &'a ngx_http_upstream_t, _: &'a ngx_http_request_t) -> Option<(&'a str, u8)> {
+    None
 }
 
 /// Register the handlers.  Must be called from the module's
