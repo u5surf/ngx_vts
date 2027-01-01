@@ -26,6 +26,8 @@ use crate::prometheus::generate_vts_status_content;
 
 mod attempts;
 mod cache_stats;
+#[cfg(not(test))]
+mod caches;
 mod connection_stats;
 #[cfg(not(test))]
 mod expire;
@@ -216,15 +218,7 @@ fn cache_status_str(status: u8) -> Option<&'static str> {
 /// Record a cache observation for a request that touched a cache.
 /// `cache_status` is the raw `r->upstream->cache_status`; unknown
 /// values (0 included, meaning "no cache consulted") are dropped.
-/// `max_size` / `used_size` are the current file cache settings (in
-/// bytes) and are overwritten on every call.
-pub fn track_cache_status(
-    zone: Option<SharedZone<'_>>,
-    zone_name: &str,
-    cache_status: u8,
-    max_size: u64,
-    used_size: u64,
-) {
+pub fn track_cache_status(zone: Option<SharedZone<'_>>, zone_name: &str, cache_status: u8) {
     let Some(status_str) = cache_status_str(cache_status) else {
         return;
     };
@@ -233,22 +227,10 @@ pub fn track_cache_status(
     // wins when configured, otherwise fall back to the process-local
     // manager (the path exercised by unit tests).
     if let Some(zone) = zone {
-        zone.record_cache(zone_name, cache_status, max_size, used_size);
+        zone.record_cache(zone_name, cache_status);
         return;
     }
     CACHE_MANAGER.update_cache_stats(zone_name, status_str);
-    CACHE_MANAGER.update_cache_size(zone_name, max_size, used_size);
-}
-
-/// Update cache size information for a specific zone
-///
-/// # Arguments
-///
-/// * `zone_name` - Cache zone name
-/// * `max_size` - Maximum cache size in bytes
-/// * `used_size` - Currently used cache size in bytes
-pub fn update_cache_size(zone_name: &str, max_size: u64, used_size: u64) {
-    CACHE_MANAGER.update_cache_size(zone_name, max_size, used_size);
 }
 
 /// Get all cache zone statistics
@@ -409,6 +391,17 @@ pub(crate) fn init_module(cf: &mut ngx_conf_t) -> ngx_int_t {
     NGX_OK
 }
 
+/// The status of a server without a `vts_zone`, upstream groups or caches.
+#[cfg(test)]
+fn status_content() -> String {
+    generate_vts_status_content(
+        None,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    )
+}
+
 #[cfg(test)]
 mod integration_tests {
     use super::*;
@@ -488,8 +481,7 @@ mod integration_tests {
         );
 
         // Generate VTS status content
-        let status_content =
-            generate_vts_status_content(None, &Default::default(), &Default::default());
+        let status_content = status_content();
 
         // Verify basic structure
         assert!(status_content.contains("# nginx-vts-rust"));
@@ -568,7 +560,7 @@ mod integration_tests {
             200,
         );
 
-        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content = status_content();
 
         println!("=== ISSUE6 Complete Metrics Output ===");
         println!("{}", content);
@@ -632,8 +624,7 @@ mod integration_tests {
             *manager = VtsStatsManager::new();
         }
 
-        let initial_content =
-            generate_vts_status_content(None, &Default::default(), &Default::default());
+        let initial_content = status_content();
         let _initial_backend_requests = if initial_content.contains("test3-persistence_backend") {
             1
         } else {
@@ -669,10 +660,10 @@ mod integration_tests {
             200,
         );
 
-        let content1 = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content1 = status_content();
         assert!(content1.contains("test3-persistence_backend"));
 
-        let content2 = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content2 = status_content();
         // Verify metrics are present (no longer check summary format)
         assert!(content2.contains("nginx_vts_upstream_requests_total"));
 
@@ -704,7 +695,7 @@ mod integration_tests {
     fn test_empty_vts_stats() {
         // Test VTS status generation with empty stats
         // Note: This may not be truly empty if other tests have run first
-        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content = status_content();
 
         // Should still have basic structure
         assert!(content.contains("# nginx-vts-rust"));
@@ -758,7 +749,7 @@ mod integration_tests {
             );
         }
 
-        let s = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let s = status_content();
         assert!(s.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 470"));
         assert!(s.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"4xx\"} 20"));
         assert!(s.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"5xx\"} 10"));
@@ -777,7 +768,7 @@ mod integration_tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         reset_manager();
 
-        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content = status_content();
         // Pre-request render must NOT emit per-(upstream,server) request counters.
         assert!(!content.contains("nginx_vts_upstream_requests_total{"));
         // But the basic headers and module info are always present.
@@ -794,12 +785,12 @@ mod integration_tests {
         reset_manager();
 
         update_upstream_zone_stats("backend", "127.0.0.1:8080", 85, 42, 1024, 512, 200);
-        let after_one = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let after_one = status_content();
         assert!(after_one.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 1"));
         assert!(after_one.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 512"));
 
         update_upstream_zone_stats("backend", "127.0.0.1:8080", 92, 48, 1536, 768, 200);
-        let after_two = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let after_two = status_content();
         assert!(after_two.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 2"));
         assert!(after_two.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 1280"));
         assert!(after_two.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 2560"));
@@ -815,7 +806,7 @@ mod integration_tests {
 
         track_upstream_request(None, "backend", "127.0.0.1:8080", 0, 38, 2048, 1024, 200);
 
-        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content = status_content();
         assert!(content.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 1"));
         assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 1024"));
         assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 2048"));
@@ -829,7 +820,7 @@ mod integration_tests {
         reset_manager();
         update_upstream_zone_stats("backend", "127.0.0.1:8080", 94, 30, 1370, 615, 200);
 
-        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content = status_content();
         for header in [
             "# HELP nginx_vts_upstream_bytes_total The request/response bytes",
             "# TYPE nginx_vts_upstream_bytes_total counter",
@@ -857,7 +848,7 @@ mod integration_tests {
         update_upstream_zone_stats("backend", "127.0.0.1:8080", 94, 30, 1370, 615, 200);
 
         // Step 2: counters reflect the request.
-        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content = status_content();
         assert!(content.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 1"));
         assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 615"));
         assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 1370"));
@@ -891,7 +882,7 @@ mod integration_tests {
             );
         }
 
-        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content = status_content();
         // 512 + 1024 + 768 = 2304 in / 1024 + 2048 + 1536 = 4608 out.
         assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 2304"));
         assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 4608"));
@@ -933,7 +924,7 @@ mod integration_tests {
             );
         }
 
-        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content = status_content();
         assert!(content.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 2"));
         assert!(content.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"3xx\"} 2"));
         assert!(content.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"4xx\"} 3"));
@@ -953,7 +944,6 @@ mod integration_tests {
         update_cache_stats("zone1", "HIT");
         update_cache_stats("zone1", "MISS");
         update_cache_stats("zone1", "BYPASS");
-        update_cache_size("zone1", 1_048_576, 524_288);
 
         let cache_zones = get_all_cache_zones();
         assert_eq!(cache_zones.len(), 1);
@@ -964,9 +954,6 @@ mod integration_tests {
         assert_eq!(zone1.cache.bypass, 1);
         assert_eq!(zone1.cache.total_requests(), 4);
         assert_eq!(zone1.cache.hit_ratio(), 50.0);
-        assert_eq!(zone1.size.max_size, 1_048_576);
-        assert_eq!(zone1.size.used_size, 524_288);
-        assert_eq!(zone1.size.utilization_percentage(), 50.0);
     }
 
     #[test]
@@ -981,8 +968,6 @@ mod integration_tests {
         update_cache_stats("zone2", "HIT");
         update_cache_stats("zone2", "HIT");
         update_cache_stats("zone2", "HIT");
-        update_cache_size("zone1", 1_048_576, 262_144);
-        update_cache_size("zone2", 2_097_152, 1_572_864);
 
         let cache_zones = get_all_cache_zones();
         assert_eq!(cache_zones.len(), 2);
@@ -996,7 +981,6 @@ mod integration_tests {
         assert_eq!(zone2.cache.hit, 3);
         assert_eq!(zone2.cache.miss, 0);
         assert_eq!(zone2.cache.hit_ratio(), 100.0);
-        assert_eq!(zone2.size.utilization_percentage(), 75.0);
     }
 
     #[test]
@@ -1044,9 +1028,13 @@ mod integration_tests {
         update_cache_stats("test_cache", "HIT");
         update_cache_stats("test_cache", "HIT");
         update_cache_stats("test_cache", "MISS");
-        update_cache_size("test_cache", 1_048_576, 524_288);
+        let sizes = std::collections::HashMap::from([(
+            "test_cache".to_string(),
+            crate::cache_stats::VtsCacheSizeStats::new(1_048_576, 524_288),
+        )]);
 
-        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content =
+            generate_vts_status_content(None, &Default::default(), &sizes, &Default::default());
         assert!(content.contains("# TYPE nginx_vts_cache_requests_total counter"));
         assert!(content.contains(
             "nginx_vts_cache_requests_total{cache_zone=\"test_cache\",status=\"hit\"} 2"
@@ -1064,14 +1052,14 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_no_cache_metrics_until_a_cache_is_used() {
+    fn test_no_cache_metrics_without_a_cache() {
         let _lock = GLOBAL_VTS_TEST_MUTEX
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         CACHE_MANAGER.clear();
         reset_manager();
 
-        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content = status_content();
         // As in the original, the cache section is left out entirely.
         assert!(!content.contains("nginx_vts_cache_"));
     }
@@ -1079,6 +1067,7 @@ mod integration_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn test_get_hostname() {
         use crate::prometheus::get_hostname;
@@ -1089,8 +1078,7 @@ mod tests {
 
     #[test]
     fn test_generate_vts_status_content() {
-        use crate::prometheus::generate_vts_status_content;
-        let content = generate_vts_status_content(None, &Default::default(), &Default::default());
+        let content = status_content();
         assert!(content.contains("nginx-vts-rust"));
         assert!(content.contains(&format!("Version: {}", env!("CARGO_PKG_VERSION"))));
         assert!(content.contains("# VTS Status: Active"));

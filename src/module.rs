@@ -191,9 +191,11 @@ http_request_handler!(
         }
 
         let peer_states = crate::peers::collect(request);
+        let cache_sizes = crate::caches::collect();
         let body = generate_vts_status_content(
             shared_zone(request.as_ref()),
             &peer_states,
+            &cache_sizes,
             measure_status_codes(request),
         );
 

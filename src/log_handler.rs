@@ -243,15 +243,6 @@ fn record_upstream_and_cache(
 /// `proxy_cache` configured, or the request bypassed cache lookup
 /// before nginx assigned a status).  Cache zone name is the shared
 /// memory zone declared by `proxy_cache_path ... keys_zone=NAME:SIZE`.
-///
-/// We also forward `max_size` and the current `used_size` so
-/// `nginx_vts_cache_usage_bytes{cache_size="max"}` / `{cache_size="used"}` reflect
-/// reality.  Note that both `fc->max_size` and `fc->sh->size` are kept
-/// in **cache blocks** by nginx internally (the file cache manager
-/// divides `max_size` by `bsize` during init for direct comparison
-/// against `sh->size`), so we multiply each by `bsize` to recover
-/// bytes.
-///
 #[cfg(ngx_feature = "http_cache")]
 fn record_cache(zone: Option<SharedZone<'_>>, u: &ngx_http_upstream_t, r: &ngx_http_request_t) {
     let cache_status = u.cache_status();
@@ -272,12 +263,7 @@ fn record_cache(zone: Option<SharedZone<'_>>, u: &ngx_http_upstream_t, r: &ngx_h
         return;
     };
 
-    let bsize = fc.bsize as u64;
-    let max_size = to_u64(fc.max_size) * bsize;
-    // SAFETY: `sh` lives in the shared zone for the life of the cycle.
-    let used_size = unsafe { fc.sh.as_ref() }.map_or(0, |sh| to_u64(sh.size) * bsize);
-
-    crate::track_cache_status(zone, cache_name, cache_status as u8, max_size, used_size);
+    crate::track_cache_status(zone, cache_name, cache_status as u8);
 }
 
 /// Register the handlers.  Must be called from the module's

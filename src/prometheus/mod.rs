@@ -127,6 +127,7 @@ pub(super) fn format_le_bound(seconds: f64) -> String {
 pub fn generate_vts_status_content(
     zone: Option<SharedZone<'_>>,
     peer_states: &std::collections::HashMap<(String, String), crate::peers::PeerState>,
+    cache_sizes: &HashMap<String, crate::cache_stats::VtsCacheSizeStats>,
     measure_status_codes: &crate::status_codes::MeasureStatusCodes,
 ) -> String {
     // Collect current nginx connection statistics only in production
@@ -187,7 +188,8 @@ pub fn generate_vts_status_content(
 
     // Generate cache metrics — prefer the cross-worker shared table
     // when configured, otherwise fall back to the process-local manager.
-    let cache_zones = zone.map_or_else(crate::get_all_cache_zones, SharedZone::snapshot_caches);
+    let mut cache_zones = zone.map_or_else(crate::get_all_cache_zones, SharedZone::snapshot_caches);
+    crate::cache_stats::add_sizes(&mut cache_zones, cache_sizes);
     content.push_str(&formatter.format_cache_stats(&cache_zones));
 
     content

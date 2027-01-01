@@ -50,8 +50,9 @@ pub struct CacheZoneStats {
     pub name: String,
     /// Cache hit/miss statistics
     pub cache: VtsCacheStats,
-    /// Cache size statistics
-    pub size: VtsCacheSizeStats,
+    /// Cache size statistics, `None` if the configuration has no such cache
+    /// any more
+    pub size: Option<VtsCacheSizeStats>,
 }
 
 impl VtsCacheStats {
@@ -120,6 +121,13 @@ impl VtsCacheSizeStats {
         }
     }
 
+    /// From what nginx keeps, which are numbers of blocks of `bsize` bytes.
+    /// They are signed there, but never negative.
+    pub fn from_blocks(max: i64, used: i64, bsize: usize) -> Self {
+        let bytes = |blocks: i64| blocks.max(0) as u64 * bsize as u64;
+        Self::new(bytes(max), bytes(used))
+    }
+
     /// Update cache size statistics
     ///
     /// # Arguments
@@ -153,7 +161,7 @@ impl CacheZoneStats {
         Self {
             name: name.to_string(),
             cache: VtsCacheStats::default(),
-            size: VtsCacheSizeStats::default(),
+            size: None,
         }
     }
 
@@ -165,16 +173,19 @@ impl CacheZoneStats {
     pub fn update_cache_status(&mut self, cache_status: &str) {
         self.cache.update_cache_status(cache_status);
     }
+}
 
-    /// Update cache size information
-    ///
-    /// # Arguments
-    ///
-    /// * `max_size` - Maximum cache size in bytes
-    /// * `used_size` - Currently used cache size in bytes
-    pub fn update_cache_size(&mut self, max_size: u64, used_size: u64) {
-        self.size.max_size = max_size;
-        self.size.used_size = used_size;
+/// Adds the sizes of the caches to their counters. A cache that no request has
+/// used gets counters of zero.
+pub fn add_sizes(
+    zones: &mut HashMap<String, CacheZoneStats>,
+    sizes: &HashMap<String, VtsCacheSizeStats>,
+) {
+    for (name, size) in sizes {
+        zones
+            .entry(name.clone())
+            .or_insert_with(|| CacheZoneStats::new(name))
+            .size = Some(size.clone());
     }
 }
 
@@ -209,24 +220,6 @@ impl CacheStatsManager {
             .entry(zone_name.to_string())
             .or_insert_with(|| CacheZoneStats::new(zone_name));
         zone_stats.update_cache_status(cache_status);
-    }
-
-    /// Update cache size information for a specific zone
-    ///
-    /// # Arguments
-    ///
-    /// * `zone_name` - Cache zone name
-    /// * `max_size` - Maximum cache size in bytes
-    /// * `used_size` - Currently used cache size in bytes
-    pub fn update_cache_size(&self, zone_name: &str, max_size: u64, used_size: u64) {
-        let mut zones = self
-            .cache_zones
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let zone_stats = zones
-            .entry(zone_name.to_string())
-            .or_insert_with(|| CacheZoneStats::new(zone_name));
-        zone_stats.update_cache_size(max_size, used_size);
     }
 
     /// Get cache statistics for a specific zone
@@ -331,12 +324,46 @@ mod tests {
         assert_eq!(zone.name, "test_zone");
 
         zone.update_cache_status("HIT");
-        zone.update_cache_size(2048, 1024);
 
         assert_eq!(zone.cache.hit, 1);
-        assert_eq!(zone.size.max_size, 2048);
-        assert_eq!(zone.size.used_size, 1024);
-        assert_eq!(zone.size.utilization_percentage(), 50.0);
+        assert!(zone.size.is_none());
+    }
+
+    #[test]
+    fn test_size_from_blocks() {
+        let size = VtsCacheSizeStats::from_blocks(1024, 3, 4096);
+        assert_eq!(size.max_size, 4_194_304);
+        assert_eq!(size.used_size, 12_288);
+
+        assert_eq!(VtsCacheSizeStats::from_blocks(1, -1, 4096).used_size, 0);
+
+        // What nginx has without a `max_size`.
+        let size = VtsCacheSizeStats::from_blocks(i64::MAX / 4096, 0, 4096);
+        assert_eq!(size.max_size, i64::MAX as u64 / 4096 * 4096);
+    }
+
+    #[test]
+    fn test_add_sizes() {
+        let mut used = CacheZoneStats::new("used");
+        used.update_cache_status("HIT");
+        let mut zones = HashMap::from([
+            ("used".to_string(), used),
+            ("removed".to_string(), CacheZoneStats::new("removed")),
+        ]);
+        let sizes = HashMap::from([
+            ("used".to_string(), VtsCacheSizeStats::new(1000, 500)),
+            ("idle".to_string(), VtsCacheSizeStats::new(2000, 0)),
+        ]);
+
+        add_sizes(&mut zones, &sizes);
+
+        assert_eq!(zones.len(), 3);
+        assert_eq!(zones["used"].cache.hit, 1);
+        assert_eq!(zones["used"].size.as_ref().unwrap().used_size, 500);
+        assert_eq!(zones["idle"].name, "idle");
+        assert_eq!(zones["idle"].cache.total_requests(), 0);
+        assert_eq!(zones["idle"].size.as_ref().unwrap().max_size, 2000);
+        assert!(zones["removed"].size.is_none());
     }
 
     #[test]
@@ -345,14 +372,11 @@ mod tests {
 
         manager.update_cache_stats("zone1", "HIT");
         manager.update_cache_stats("zone1", "MISS");
-        manager.update_cache_size("zone1", 1000, 500);
 
         let zone_stats = manager.get_cache_zone("zone1").unwrap();
         assert_eq!(zone_stats.name, "zone1");
         assert_eq!(zone_stats.cache.hit, 1);
         assert_eq!(zone_stats.cache.miss, 1);
-        assert_eq!(zone_stats.size.max_size, 1000);
-        assert_eq!(zone_stats.size.used_size, 500);
 
         let all_zones = manager.get_all_cache_zones();
         assert_eq!(all_zones.len(), 1);

@@ -294,9 +294,7 @@ impl UpstreamCounters {
 /// Per cache-zone counters stored as the value in the `caches` map.
 ///
 /// Status counters mirror the variants nginx exposes via
-/// `$upstream_cache_status` (1=MISS .. 8=SCARCE); `max_size` and
-/// `used_size` are snapshots of the file cache state and are
-/// overwritten (not accumulated) on every observation.
+/// `$upstream_cache_status` (1=MISS .. 8=SCARCE).
 #[derive(Clone, Copy)]
 pub struct CacheCounters {
     pub miss: u64,
@@ -307,11 +305,6 @@ pub struct CacheCounters {
     pub revalidated: u64,
     pub hit: u64,
     pub scarce: u64,
-    /// Configured `proxy_cache_path max_size=...`, in bytes.
-    pub max_size: u64,
-    /// Current on-disk usage of this cache, in bytes (approximated as
-    /// `sh->size * bsize` from the file cache shared header).
-    pub used_size: u64,
 }
 
 impl CacheCounters {
@@ -325,17 +318,14 @@ impl CacheCounters {
             revalidated: 0,
             hit: 0,
             scarce: 0,
-            max_size: 0,
-            used_size: 0,
         }
     }
 
     /// Apply one cache-status observation.  `status` is the raw
     /// `ngx_uint_t` from `r->upstream->cache_status` (the same numeric
     /// scheme `$upstream_cache_status` is derived from).  Unknown
-    /// status values are ignored, but size fields are always updated
-    /// (they reflect the current cache state, not request history).
-    fn update(&mut self, status: u8, max_size: u64, used_size: u64) {
+    /// status values are ignored.
+    fn update(&mut self, status: u8) {
         match status {
             1 => self.miss += 1,
             2 => self.bypass += 1,
@@ -347,8 +337,6 @@ impl CacheCounters {
             8 => self.scarce += 1,
             _ => {}
         }
-        self.max_size = max_size;
-        self.used_size = used_size;
     }
 
     /// Convert into the output-side struct that the Prometheus formatter
@@ -365,8 +353,6 @@ impl CacheCounters {
             hit: self.hit,
             scarce: self.scarce,
         };
-        out.size.max_size = self.max_size;
-        out.size.used_size = self.used_size;
         out
     }
 }
@@ -762,10 +748,9 @@ impl<'r> SharedZone<'r> {
         }
     }
 
-    /// Record one cache-status observation together with the current
-    /// `max_size` / `used_size` of the file cache.  Drops what
+    /// Record one cache-status observation.  Drops what
     /// [`Self::record_server`] drops.
-    pub fn record_cache(self, cache: &str, status: u8, max_size: u64, used_size: u64) {
+    pub fn record_cache(self, cache: &str, status: u8) {
         if cache.is_empty() || cache.len() > VTS_MAX_KEY_BYTES {
             return;
         }
@@ -773,12 +758,12 @@ impl<'r> SharedZone<'r> {
         let mut maps = self.lock();
 
         if let Some(entry) = maps.caches.get_mut(cache.as_bytes()) {
-            entry.update(status, max_size, used_size);
+            entry.update(status);
             return;
         }
 
         let mut counters = CacheCounters::new();
-        counters.update(status, max_size, used_size);
+        counters.update(status);
         if !insert(&mut maps.caches, cache.as_bytes(), counters) {
             self.log_full(maps);
         }
@@ -831,7 +816,7 @@ impl SharedZone<'_> {
         match self.0 {}
     }
 
-    pub fn record_cache(self, _: &str, _: u8, _: u64, _: u64) {
+    pub fn record_cache(self, _: &str, _: u8) {
         match self.0 {}
     }
 
@@ -1354,11 +1339,11 @@ mod tests {
     fn cache_counters_accumulate_correctly() {
         let mut c = CacheCounters::new();
         // Two HITs, one MISS, one BYPASS, one EXPIRED.
-        c.update(7, 0, 0);
-        c.update(7, 0, 0);
-        c.update(1, 0, 0);
-        c.update(2, 0, 0);
-        c.update(3, 0, 0);
+        c.update(7);
+        c.update(7);
+        c.update(1);
+        c.update(2);
+        c.update(3);
 
         assert_eq!(c.hit, 2);
         assert_eq!(c.miss, 1);
@@ -1374,7 +1359,7 @@ mod tests {
     fn cache_counters_cover_all_variants() {
         let mut c = CacheCounters::new();
         for status in 1u8..=8 {
-            c.update(status, 0, 0);
+            c.update(status);
         }
         assert_eq!(c.miss, 1);
         assert_eq!(c.bypass, 1);
@@ -1389,9 +1374,9 @@ mod tests {
     #[test]
     fn cache_counters_ignore_unknown_status() {
         let mut c = CacheCounters::new();
-        c.update(0, 0, 0); // "no cache" sentinel
-        c.update(9, 0, 0); // out-of-range
-        c.update(7, 0, 0); // HIT
+        c.update(0); // "no cache" sentinel
+        c.update(9); // out-of-range
+        c.update(7); // HIT
         assert_eq!(c.hit, 1);
         // No other counter incremented.
         assert_eq!(
@@ -1403,10 +1388,10 @@ mod tests {
     #[test]
     fn cache_counters_into_stats() {
         let mut c = CacheCounters::new();
-        c.update(7, 0, 0);
-        c.update(7, 0, 0);
-        c.update(1, 0, 0);
-        c.update(2, 0, 0);
+        c.update(7);
+        c.update(7);
+        c.update(1);
+        c.update(2);
 
         let stats = c.into_stats("my_cache");
         assert_eq!(stats.name, "my_cache");
@@ -1415,48 +1400,17 @@ mod tests {
         assert_eq!(stats.cache.bypass, 1);
         assert_eq!(stats.cache.total_requests(), 4);
         assert_eq!(stats.cache.hit_ratio(), 50.0);
-        // Size stayed at 0 because the test passed 0 for both
-        // max_size and used_size on every update.
-        assert_eq!(stats.size.max_size, 0);
-        assert_eq!(stats.size.used_size, 0);
-    }
-
-    #[test]
-    fn cache_counters_overwrite_size_each_update() {
-        let mut c = CacheCounters::new();
-        // First request: cache reports 10 MB max, 0 used.
-        c.update(1, 10 * 1024 * 1024, 0);
-        assert_eq!(c.max_size, 10 * 1024 * 1024);
-        assert_eq!(c.used_size, 0);
-
-        // Later request: same cache now reports some usage.
-        c.update(7, 10 * 1024 * 1024, 512 * 1024);
-        assert_eq!(c.max_size, 10 * 1024 * 1024);
-        assert_eq!(c.used_size, 512 * 1024);
-
-        // Status counters accumulated separately.
-        assert_eq!(c.miss, 1);
-        assert_eq!(c.hit, 1);
-    }
-
-    #[test]
-    fn cache_counters_into_stats_carries_size() {
-        let mut c = CacheCounters::new();
-        c.update(7, 10 * 1024 * 1024, 2 * 1024 * 1024);
-        let stats = c.into_stats("sized");
-        assert_eq!(stats.size.max_size, 10 * 1024 * 1024);
-        assert_eq!(stats.size.used_size, 2 * 1024 * 1024);
     }
 
     #[test]
     fn build_cache_snapshot_converts_entries() {
         let mut c1 = CacheCounters::new();
-        c1.update(7, 0, 0);
-        c1.update(7, 0, 0);
-        c1.update(1, 0, 0);
+        c1.update(7);
+        c1.update(7);
+        c1.update(1);
         let mut c2 = CacheCounters::new();
-        c2.update(2, 0, 0);
-        c2.update(2, 0, 0);
+        c2.update(2);
+        c2.update(2);
 
         let entries: Vec<(&[u8], &CacheCounters)> =
             vec![(b"static".as_ref(), &c1), (b"api".as_ref(), &c2)];
