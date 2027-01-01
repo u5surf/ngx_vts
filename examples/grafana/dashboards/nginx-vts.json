@@ -47,7 +47,7 @@
       "title": "Cache requests / sec by status",
       "id": 2,
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 6, "y": 0, "w": 18, "h": 6 },
+      "gridPos": { "x": 6, "y": 0, "w": 10, "h": 6 },
       "fieldConfig": {
         "defaults": {
           "unit": "reqps",
@@ -70,6 +70,38 @@
           "refId": "A",
           "expr": "sum by (status) (rate(nginx_vts_cache_requests_total[1m]))",
           "legendFormat": "{{status}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Cache usage",
+      "id": 11,
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 16, "y": 0, "w": 8, "h": 6 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "fillOpacity": 30,
+            "stacking": { "mode": "normal", "group": "A" },
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "calcs": ["mean", "lastNotNull"] },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nginx_vts_cache_usage_bytes{cache_size=\"used\"}",
+          "legendFormat": "{{cache_zone}}"
         }
       ]
     },
