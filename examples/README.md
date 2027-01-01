@@ -4,7 +4,7 @@ A self-contained docker compose stack that builds `nginx` with the
 `ngx_vts_rust` module, scrapes `/status` from Prometheus, and renders
 the metrics in a pre-provisioned Grafana dashboard.
 
-![Grafana dashboard rendering cache hit ratio, request rates by zone and status, upstream request distribution, connection counts, and upstream request and response time percentiles](grafana/dashboard.png)
+![Grafana dashboard rendering cache hit ratio and usage, request rates by zone and status, upstream request distribution, connection counts, and upstream request and response time percentiles](grafana/dashboard.png)
 
 ## Layout
 
@@ -76,8 +76,8 @@ curl -s http://localhost:18080/slow > /dev/null
 ```
 
 Then refresh the Grafana panel — the cache hit ratio gauge, the
-stacked `cache_requests_total` chart, and the server/upstream request
-rate panels should update.
+stacked `cache_requests_total` chart, the cache usage and the
+server/upstream request rate panels should update.
 
 The bottom row compares the two upstream histograms.
 `nginx_vts_upstream_request_duration_seconds` is the whole request as
@@ -91,7 +91,8 @@ stays fast, the clients do not.
 - `vts_zone main 1m;` — 1 MB of shared memory for the cross-worker
   counter table.
 - `proxy_cache_path … keys_zone=cache_zone1:1m` — the cache zone whose
-  name becomes the `cache_zone` label in `nginx_vts_cache_requests_total`.
+  name becomes the `cache_zone` label in `nginx_vts_cache_requests_total`
+  and `nginx_vts_cache_usage_bytes`.
 - A `127.0.0.1:18091` origin server in the same container so the
   example needs no extra service.
 - `location = /slow { … limit_rate 8k; }` — a 16 KB reply from the
