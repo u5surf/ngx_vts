@@ -36,7 +36,7 @@ docker compose up --build
 Initial build pulls Rust + nginx source and compiles both — expect
 5–10 minutes the first time. Subsequent runs use the layer cache.
 
-Once the stack is healthy:
+Once the stack is healthy (the ports are open to this host only):
 
 | Service     | URL                              | Notes                  |
 |-------------|----------------------------------|------------------------|

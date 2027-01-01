@@ -4,9 +4,12 @@
 #     docker compose up --build
 #
 # Then:
-#     curl http://localhost:8080/foo        # exercises the cache
+#     curl http://localhost:18080/foo       # exercises the cache
 #     open  http://localhost:9090           # Prometheus
 #     open  http://localhost:3000           # Grafana (anonymous Viewer)
+#
+# The ports are open to this host only: none of these services asks a visitor
+# for a password worth the name.
 
 services:
   nginx:
@@ -17,7 +20,7 @@ services:
       dockerfile: examples/nginx/Dockerfile
     container_name: ngx-vts-nginx
     ports:
-      - "18080:8080"
+      - "127.0.0.1:18080:8080"
 
   prometheus:
     image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
@@ -25,7 +28,7 @@ services:
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     depends_on:
       - nginx
 
@@ -41,6 +44,6 @@ services:
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_USERS_DEFAULT_THEME: dark
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - prometheus
