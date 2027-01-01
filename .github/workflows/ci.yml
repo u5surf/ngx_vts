@@ -9,10 +9,11 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  NGINX_VERSION: "1.30.1"
+  # The latest stable release. The integration tests also run on mainline.
+  NGINX_VERSION: "1.30.9"
   # Of nginx-${NGINX_VERSION}.tar.gz. Change it together with the version; the
   # release on GitHub shows it as the digest of the same file.
-  NGINX_SHA256: "99765000d974896b31ca5882d8c279ce3fe7ef6f5c6f9f0a967ed7fd3407f9cc"
+  NGINX_SHA256: "ac9d2bdee6da1f98e12eedf25775048dab2ca2253a4979f54f0402eaaf414039"
 
 jobs:
   test:
@@ -201,8 +202,21 @@ jobs:
         fi
 
   integration:
-    name: Integration tests
+    name: Integration tests (nginx ${{ matrix.nginx }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Stable
+          - nginx: "1.30.9"
+            sha256: "ac9d2bdee6da1f98e12eedf25775048dab2ca2253a4979f54f0402eaaf414039"
+          # Mainline
+          - nginx: "1.31.11"
+            sha256: "70a9423c0adb82c6092ce2aed7b724c0fb5a50ca15749b1be36f5d76eb19915e"
+    env:
+      NGINX_VERSION: ${{ matrix.nginx }}
+      NGINX_SHA256: ${{ matrix.sha256 }}
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -217,8 +231,8 @@ jobs:
           ~/.cargo/registry
           ~/.cargo/git
           target
-        key: ${{ runner.os }}-integration-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: ${{ runner.os }}-integration-
+        key: ${{ runner.os }}-integration-${{ matrix.nginx }}-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: ${{ runner.os }}-integration-${{ matrix.nginx }}-
 
     - name: Install system dependencies
       run: |
@@ -248,12 +262,12 @@ jobs:
 
     - name: Build the module
       env:
-        NGINX_SOURCE_DIR: ${{ github.workspace }}/nginx-1.30.1
+        NGINX_SOURCE_DIR: ${{ github.workspace }}/nginx-${{ matrix.nginx }}
       run: cargo build --release
 
     # Now nginx can be configured against the module that was just built.
     - name: Build nginx with the module
-      working-directory: nginx-1.30.1
+      working-directory: nginx-${{ matrix.nginx }}
       run: |
         ./configure \
           --with-compat \
@@ -265,5 +279,5 @@ jobs:
 
     - name: Run the integration tests
       env:
-        TEST_NGINX_BINARY: ${{ github.workspace }}/nginx-1.30.1/objs/nginx
+        TEST_NGINX_BINARY: ${{ github.workspace }}/nginx-${{ matrix.nginx }}/objs/nginx
       run: prove t/
