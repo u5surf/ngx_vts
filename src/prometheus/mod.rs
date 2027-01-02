@@ -132,7 +132,7 @@ pub fn generate_vts_status_content(
 ) -> String {
     // Collect current nginx connection statistics only in production
     #[cfg(not(test))]
-    crate::vts_collect_nginx_connections();
+    crate::collect_connections();
 
     let manager = crate::VTS_MANAGER
         .read()
@@ -143,14 +143,12 @@ pub fn generate_vts_status_content(
     // authoritative source for server and upstream stats. Otherwise we
     // fall back to the process-local manager (used by unit tests and by
     // single-worker development setups that haven't declared a zone).
-    let server_zone_stats = zone.map_or_else(
-        || manager.get_all_server_stats(),
-        SharedZone::snapshot_servers,
-    );
+    let server_zone_stats =
+        zone.map_or_else(|| manager.snapshot_servers(), SharedZone::snapshot_servers);
     let upstream_owned = zone.map(SharedZone::snapshot_upstreams);
     let upstream_zones: &HashMap<String, UpstreamZone> = match upstream_owned.as_ref() {
         Some(m) => m,
-        None => manager.get_all_upstream_zones(),
+        None => manager.upstream_zones(),
     };
 
     let mut content = String::new();
@@ -166,18 +164,18 @@ pub fn generate_vts_status_content(
          # Module: nginx-vts-rust\n\
          \n",
         env!("CARGO_PKG_VERSION"),
-        get_hostname(),
-        get_current_time()
+        hostname(),
+        current_time_sec()
     ));
 
     content.push_str("# Prometheus Metrics:\n");
 
     content.push_str(&formatter.format_nginx_info(
-        &get_hostname(),
+        &hostname(),
         env!("CARGO_PKG_VERSION"),
         nginx_version(),
     ));
-    content.push_str(&formatter.format_connection_stats(manager.get_connection_stats()));
+    content.push_str(&formatter.format_connection_stats(manager.connection_stats()));
     if let Some(zone) = zone {
         content.push_str(&formatter.format_start_time(zone.start_time_sec()));
         content.push_str(&formatter.format_shm_info(&zone.info()));
@@ -188,7 +186,7 @@ pub fn generate_vts_status_content(
 
     // Generate cache metrics — prefer the cross-worker shared table
     // when configured, otherwise fall back to the process-local manager.
-    let mut cache_zones = zone.map_or_else(crate::get_all_cache_zones, SharedZone::snapshot_caches);
+    let mut cache_zones = zone.map_or_else(crate::snapshot_caches, SharedZone::snapshot_caches);
     crate::cache_stats::add_sizes(&mut cache_zones, cache_sizes);
     content.push_str(&formatter.format_cache_stats(&cache_zones));
 
@@ -209,7 +207,7 @@ fn nginx_version() -> &'static str {
 }
 
 /// Get system hostname (nginx-independent version for testing).
-pub fn get_hostname() -> String {
+pub fn hostname() -> String {
     #[cfg(not(test))]
     {
         let mut buf = [0u8; 256];
@@ -231,7 +229,7 @@ pub fn get_hostname() -> String {
 }
 
 /// Get current time as string (nginx-independent version for testing).
-pub fn get_current_time() -> String {
+pub fn current_time_sec() -> String {
     #[cfg(not(test))]
     {
         let current_time = ngx_time();

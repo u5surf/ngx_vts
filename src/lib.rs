@@ -240,16 +240,16 @@ pub(crate) fn track_cache_status(zone: Option<SharedZone<'_>>, zone_name: &str, 
 /// # Returns
 ///
 /// HashMap containing all cache zone statistics
-pub(crate) fn get_all_cache_zones(
+pub(crate) fn snapshot_caches(
 ) -> std::collections::HashMap<String, crate::cache_stats::CacheZoneStats> {
-    CACHE_MANAGER.get_all_cache_zones()
+    CACHE_MANAGER.snapshot_caches()
 }
 
 /// Collect current nginx connection statistics.  Prefer the global
 /// `ngx_stat_*` atomics (populated by nginx when stub_status is
 /// compiled in); otherwise fall back to a cycle-table walk.
 #[cfg(not(test))]
-pub(crate) fn vts_collect_nginx_connections() {
+pub(crate) fn collect_connections() {
     unsafe {
         use ngx::ffi::*;
 
@@ -632,7 +632,7 @@ mod integration_tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         // Check that the upstream zone exists and has servers with test-unique identifiers
-        let backend_zone = manager.get_upstream_zone("test3-persistence_backend");
+        let backend_zone = manager.upstream_zone("test3-persistence_backend");
         assert!(backend_zone.is_some(), "Backend zone should exist");
 
         let zone = backend_zone.unwrap();
@@ -813,7 +813,7 @@ mod integration_tests {
         }
         track_cache_status(None, "numbers", 7);
 
-        let zones = get_all_cache_zones();
+        let zones = snapshot_caches();
         let cache = &zones["numbers"].cache;
         assert_eq!(cache.hit, 2);
         assert_eq!(
@@ -963,7 +963,7 @@ mod integration_tests {
         update_cache_stats("zone1", "MISS");
         update_cache_stats("zone1", "BYPASS");
 
-        let cache_zones = get_all_cache_zones();
+        let cache_zones = snapshot_caches();
         assert_eq!(cache_zones.len(), 1);
         let zone1 = cache_zones.get("zone1").unwrap();
         assert_eq!(zone1.name, "zone1");
@@ -987,7 +987,7 @@ mod integration_tests {
         update_cache_stats("zone2", "HIT");
         update_cache_stats("zone2", "HIT");
 
-        let cache_zones = get_all_cache_zones();
+        let cache_zones = snapshot_caches();
         assert_eq!(cache_zones.len(), 2);
 
         let zone1 = cache_zones.get("zone1").unwrap();
@@ -1021,7 +1021,7 @@ mod integration_tests {
             update_cache_stats("comprehensive_zone", status);
         }
 
-        let cache_zones = get_all_cache_zones();
+        let cache_zones = snapshot_caches();
         let zone = cache_zones.get("comprehensive_zone").unwrap();
         assert_eq!(zone.cache.hit, 1);
         assert_eq!(zone.cache.miss, 1);
@@ -1088,8 +1088,8 @@ mod tests {
     use super::*;
     #[test]
     fn test_get_hostname() {
-        use crate::prometheus::get_hostname;
-        let hostname = get_hostname();
+        use crate::prometheus::hostname;
+        let hostname = hostname();
         assert!(!hostname.is_empty());
         assert_eq!(hostname, "test-hostname");
     }
@@ -1106,8 +1106,8 @@ mod tests {
 
     #[test]
     fn test_get_current_time() {
-        use crate::prometheus::get_current_time;
-        let time_str = get_current_time();
+        use crate::prometheus::current_time_sec;
+        let time_str = current_time_sec();
         assert!(!time_str.is_empty());
         assert_eq!(time_str, "1234567890");
     }

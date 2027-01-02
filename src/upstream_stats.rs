@@ -217,7 +217,7 @@ impl UpstreamZone {
     /// # Returns
     ///
     /// Mutable reference to server statistics
-    pub fn get_or_create_server(&mut self, server_addr: &str) -> &mut UpstreamServerStats {
+    pub fn server_entry(&mut self, server_addr: &str) -> &mut UpstreamServerStats {
         self.servers
             .entry(server_addr.to_string())
             .or_insert_with(|| UpstreamServerStats::new(server_addr))
@@ -300,12 +300,12 @@ mod tests {
         assert_eq!(zone.name, "backend");
         assert!(zone.servers.is_empty());
 
-        let server1 = zone.get_or_create_server("10.0.0.1:80");
+        let server1 = zone.server_entry("10.0.0.1:80");
         server1.request_counter = 100;
         server1.in_bytes = 1000;
         server1.out_bytes = 500;
 
-        let server2 = zone.get_or_create_server("10.0.0.2:80");
+        let server2 = zone.server_entry("10.0.0.2:80");
         server2.request_counter = 200;
         server2.in_bytes = 2000;
         server2.out_bytes = 1000;

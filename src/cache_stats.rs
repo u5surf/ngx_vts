@@ -207,7 +207,7 @@ impl CacheStatsManager {
     ///
     /// Option containing CacheZoneStats if zone exists
     #[cfg(test)]
-    pub fn get_cache_zone(&self, zone_name: &str) -> Option<CacheZoneStats> {
+    pub fn cache_zone(&self, zone_name: &str) -> Option<CacheZoneStats> {
         let zones = self
             .cache_zones
             .read()
@@ -220,7 +220,7 @@ impl CacheStatsManager {
     /// # Returns
     ///
     /// HashMap containing all cache zone statistics
-    pub fn get_all_cache_zones(&self) -> HashMap<String, CacheZoneStats> {
+    pub fn snapshot_caches(&self) -> HashMap<String, CacheZoneStats> {
         let zones = self
             .cache_zones
             .read()
@@ -343,12 +343,12 @@ mod tests {
         manager.update_cache_stats("zone1", "HIT");
         manager.update_cache_stats("zone1", "MISS");
 
-        let zone_stats = manager.get_cache_zone("zone1").unwrap();
+        let zone_stats = manager.cache_zone("zone1").unwrap();
         assert_eq!(zone_stats.name, "zone1");
         assert_eq!(zone_stats.cache.hit, 1);
         assert_eq!(zone_stats.cache.miss, 1);
 
-        let all_zones = manager.get_all_cache_zones();
+        let all_zones = manager.snapshot_caches();
         assert_eq!(all_zones.len(), 1);
         assert!(all_zones.contains_key("zone1"));
     }
@@ -360,7 +360,7 @@ mod tests {
         manager.update_cache_stats("zone1", "HIT");
         manager.update_cache_stats("zone2", "MISS");
 
-        let all_zones = manager.get_all_cache_zones();
+        let all_zones = manager.snapshot_caches();
         assert_eq!(all_zones.len(), 2);
 
         let zone1 = all_zones.get("zone1").unwrap();
@@ -377,7 +377,7 @@ mod tests {
         manager.update_cache_stats("zone1", "HIT");
         manager.clear();
 
-        let all_zones = manager.get_all_cache_zones();
+        let all_zones = manager.snapshot_caches();
         assert_eq!(all_zones.len(), 0);
     }
 }

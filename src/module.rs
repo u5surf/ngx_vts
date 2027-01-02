@@ -186,7 +186,7 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     };
 
     if let Some(zone) = zone {
-        zone.measure_status_codes(measure_status_codes(cycle));
+        zone.clear_outdated_status_codes(measure_status_codes(cycle));
         crate::expire::start();
     }
 

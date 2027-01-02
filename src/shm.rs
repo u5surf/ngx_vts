@@ -224,7 +224,7 @@ impl UpstreamCounters {
 
     /// Whether the peer has been gone for `keep_ms`.  Another worker's clock can
     /// be slightly ahead of `now_ms`, which counts as no time at all.
-    fn expired(&self, now_ms: ngx_msec_t, keep_ms: ngx_msec_t) -> bool {
+    fn is_expired(&self, now_ms: ngx_msec_t, keep_ms: ngx_msec_t) -> bool {
         let idle_ms = now_ms.wrapping_sub(self.last_seen_ms) as ngx_msec_int_t;
         idle_ms >= 0 && idle_ms as ngx_msec_t >= keep_ms
     }
@@ -356,19 +356,15 @@ impl CacheCounters {
     }
 }
 
-/// Format the upstream map key as `"upstream\0server"`.  Keys come from
-/// nginx configuration and never contain a NUL byte, so the separator is
+/// Joins two names to one key, as in `"upstream\0server"`.  Names from the
+/// nginx configuration never contain a NUL byte, so the separator is
 /// unambiguous.
-fn upstream_key_bytes(upstream: &str, server: &str) -> Vec<u8> {
-    let mut v = Vec::with_capacity(upstream.len() + 1 + server.len());
-    v.extend_from_slice(upstream.as_bytes());
-    v.push(0);
-    v.extend_from_slice(server.as_bytes());
-    v
+fn join_key(first: &str, second: &str) -> Vec<u8> {
+    [first.as_bytes(), second.as_bytes()].join(&0)
 }
 
-/// Inverse of `upstream_key_bytes`: split on the first NUL byte.
-fn split_upstream_key(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+/// Inverse of `join_key`: split on the first NUL byte.
+fn split_key(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     let nul = bytes.iter().position(|&b| b == 0)?;
     Some((&bytes[..nul], &bytes[nul + 1..]))
 }
@@ -615,7 +611,7 @@ impl<'r> SharedZone<'r> {
 
     /// Empties the status code counters unless they were counted under
     /// `measure`: they are classified by the codes it measures.
-    pub fn measure_status_codes(self, measure: &MeasureStatusCodes) {
+    pub fn clear_outdated_status_codes(self, measure: &MeasureStatusCodes) {
         let config = measure.fingerprint();
         let mut maps = self.lock();
         if maps.status_codes_config != config {
@@ -650,7 +646,7 @@ impl<'r> SharedZone<'r> {
         }
 
         // Made before the lock is taken, to hold it for less long.
-        let code_key = slot.map(|slot| upstream_key_bytes(name, &slot.label()));
+        let code_key = slot.map(|slot| join_key(name, &slot.label()));
 
         let mut maps = self.lock();
 
@@ -694,12 +690,12 @@ impl<'r> SharedZone<'r> {
             return;
         }
 
-        let composite = upstream_key_bytes(upstream, server);
+        let key = join_key(upstream, server);
         // SAFETY: only this process writes it, between events.
         let now_ms = unsafe { ngx_current_msec };
         let mut maps = self.lock();
 
-        if let Some(entry) = maps.upstreams.get_mut(composite.as_slice()) {
+        if let Some(entry) = maps.upstreams.get_mut(key.as_slice()) {
             entry.last_seen_ms = now_ms;
             entry.update(
                 request_time_ms,
@@ -720,7 +716,7 @@ impl<'r> SharedZone<'r> {
             bytes_received,
             status,
         );
-        if !insert(&mut maps.upstreams, &composite, counters) {
+        if !insert(&mut maps.upstreams, &key, counters) {
             self.log_full(maps);
         }
     }
@@ -735,7 +731,7 @@ impl<'r> SharedZone<'r> {
         // Made before the lock is taken, to hold it for less long.
         let present: HashSet<Vec<u8>> = peers
             .keys()
-            .map(|(upstream, server)| upstream_key_bytes(upstream, server))
+            .map(|(upstream, server)| join_key(upstream, server))
             .collect();
         // SAFETY: only this process writes it, between events.
         let now_ms = unsafe { ngx_current_msec };
@@ -746,7 +742,7 @@ impl<'r> SharedZone<'r> {
         for (key, entry) in maps.upstreams.iter_mut() {
             if present.contains(key.as_bytes()) {
                 entry.last_seen_ms = now_ms;
-            } else if entry.expired(now_ms, keep_ms) {
+            } else if entry.is_expired(now_ms, keep_ms) {
                 expired.push(key.as_bytes().to_vec());
             }
         }
@@ -871,7 +867,7 @@ where
     I: IntoIterator<Item = (&'a [u8], u64)>,
 {
     for (key_bytes, count) in entries {
-        let Some((server_bytes, label_bytes)) = split_upstream_key(key_bytes) else {
+        let Some((server_bytes, label_bytes)) = split_key(key_bytes) else {
             continue;
         };
         let (Ok(server), Ok(label)) = (
@@ -890,14 +886,14 @@ where
 }
 
 /// Build the Prometheus-side upstream map from any iterator of
-/// `(composite_key_bytes, counters)` pairs.  See [`build_server_snapshot`].
+/// `(key_bytes, counters)` pairs.  See [`build_server_snapshot`].
 fn build_upstream_snapshot<'a, I>(entries: I) -> HashMap<String, UpstreamZone>
 where
     I: IntoIterator<Item = (&'a [u8], &'a UpstreamCounters)>,
 {
     let mut out: HashMap<String, UpstreamZone> = HashMap::new();
     for (key_bytes, counters) in entries {
-        let Some((upstream_bytes, server_bytes)) = split_upstream_key(key_bytes) else {
+        let Some((upstream_bytes, server_bytes)) = split_key(key_bytes) else {
             continue;
         };
         let Ok(upstream) = std::str::from_utf8(upstream_bytes) else {
@@ -1107,14 +1103,14 @@ mod tests {
     fn upstream_counters_expire_after_the_peer_was_last_seen() {
         let mut c = UpstreamCounters::new();
         c.last_seen_ms = 1_000;
-        assert!(!c.expired(5_999, 5_000));
-        assert!(c.expired(6_000, 5_000));
+        assert!(!c.is_expired(5_999, 5_000));
+        assert!(c.is_expired(6_000, 5_000));
         // Seen by a worker whose clock is ahead.
-        assert!(!c.expired(999, 5_000));
+        assert!(!c.is_expired(999, 5_000));
         // `ngx_current_msec` wraps around.
         c.last_seen_ms = ngx_msec_t::MAX - 99;
-        assert!(!c.expired(4_899, 5_000));
-        assert!(c.expired(4_900, 5_000));
+        assert!(!c.is_expired(4_899, 5_000));
+        assert!(c.is_expired(4_900, 5_000));
     }
 
     #[test]
@@ -1207,8 +1203,8 @@ mod tests {
 
     #[test]
     fn upstream_key_round_trip() {
-        let composite = upstream_key_bytes("backend", "10.0.0.1:80");
-        let (u, s) = split_upstream_key(&composite).unwrap();
+        let key = join_key("backend", "10.0.0.1:80");
+        let (u, s) = split_key(&key).unwrap();
         assert_eq!(u, b"backend");
         assert_eq!(s, b"10.0.0.1:80");
     }
@@ -1216,7 +1212,7 @@ mod tests {
     #[test]
     fn split_upstream_key_rejects_missing_separator() {
         // No NUL byte — caller should reject.
-        assert!(split_upstream_key(b"no-nul-here").is_none());
+        assert!(split_key(b"no-nul-here").is_none());
     }
 
     #[test]
@@ -1255,9 +1251,9 @@ mod tests {
         c.update(200, 0, 0, 0);
         let mut snap = build_server_snapshot(vec![(b"example.com".as_ref(), &c)]);
 
-        let k404 = upstream_key_bytes("example.com", "404");
-        let kother = upstream_key_bytes("example.com", "other");
-        let kgone = upstream_key_bytes("gone.example.com", "200");
+        let k404 = join_key("example.com", "404");
+        let kother = join_key("example.com", "other");
+        let kgone = join_key("gone.example.com", "200");
         let entries: Vec<(&[u8], u64)> = vec![
             (k404.as_slice(), 3),
             (kother.as_slice(), 2),
@@ -1284,9 +1280,9 @@ mod tests {
         let mut c_api = UpstreamCounters::new();
         c_api.update(80, 40, 800, 400, 200);
 
-        let k_be1 = upstream_key_bytes("backend", "10.0.0.1:80");
-        let k_be2 = upstream_key_bytes("backend", "10.0.0.2:80");
-        let k_api = upstream_key_bytes("api", "10.0.1.1:8080");
+        let k_be1 = join_key("backend", "10.0.0.1:80");
+        let k_be2 = join_key("backend", "10.0.0.2:80");
+        let k_api = join_key("api", "10.0.1.1:8080");
 
         let entries: Vec<(&[u8], &UpstreamCounters)> = vec![
             (k_be1.as_slice(), &c_be1),

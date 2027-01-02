@@ -87,7 +87,7 @@ impl VtsStatsManager {
             .entry(upstream_name.to_string())
             .or_insert_with(|| UpstreamZone::new(upstream_name));
 
-        let server_stats = upstream_zone.get_or_create_server(upstream_addr);
+        let server_stats = upstream_zone.server_entry(upstream_addr);
 
         // Update counters
         server_stats.request_counter += 1;
@@ -103,12 +103,12 @@ impl VtsStatsManager {
 
     /// Get upstream zone statistics (test helper).
     #[cfg(test)]
-    pub fn get_upstream_zone(&self, upstream_name: &str) -> Option<&UpstreamZone> {
+    pub fn upstream_zone(&self, upstream_name: &str) -> Option<&UpstreamZone> {
         self.upstream_zones.get(upstream_name)
     }
 
     /// Get all upstream zones
-    pub fn get_all_upstream_zones(&self) -> &HashMap<String, UpstreamZone> {
+    pub fn upstream_zones(&self) -> &HashMap<String, UpstreamZone> {
         &self.upstream_zones
     }
 
@@ -118,12 +118,12 @@ impl VtsStatsManager {
     }
 
     /// Get connection statistics
-    pub fn get_connection_stats(&self) -> &VtsConnectionStats {
+    pub fn connection_stats(&self) -> &VtsConnectionStats {
         &self.connections
     }
 
     /// Get all server statistics in format compatible with PrometheusFormatter
-    pub fn get_all_server_stats(&self) -> HashMap<String, VtsServerStats> {
+    pub fn snapshot_servers(&self) -> HashMap<String, VtsServerStats> {
         let mut out: HashMap<String, VtsServerStats> = self
             .stats
             .iter()
@@ -168,7 +168,7 @@ mod tests {
         manager.update_server_stats("example.test", 404, 50, 200, 200);
         manager.update_server_stats("example.test", 200, 75, 500, 120);
 
-        let snap = manager.get_all_server_stats();
+        let snap = manager.snapshot_servers();
         let s = snap.get("example.test").expect("zone should exist");
         assert_eq!(s.requests, 3);
         assert_eq!(s.bytes_in, 225);
@@ -207,17 +207,17 @@ mod tests {
         }
 
         // Verify data collection
-        let web_backend = manager.get_upstream_zone("web_backend").unwrap();
+        let web_backend = manager.upstream_zone("web_backend").unwrap();
         assert_eq!(web_backend.servers.len(), 2);
         assert_eq!(web_backend.total_requests(), 3);
 
-        let api_backend = manager.get_upstream_zone("api_backend").unwrap();
+        let api_backend = manager.upstream_zone("api_backend").unwrap();
         assert_eq!(api_backend.servers.len(), 2);
         assert_eq!(api_backend.total_requests(), 2);
 
         // Generate Prometheus metrics
         let formatter = PrometheusFormatter::new();
-        let all_upstreams = manager.get_all_upstream_zones();
+        let all_upstreams = manager.upstream_zones();
         let prometheus_output = formatter.format_upstream_stats(all_upstreams, &Default::default());
 
         // Verify Prometheus output contains expected metrics
@@ -257,7 +257,7 @@ mod tests {
         }
 
         // Verify all data was collected correctly
-        let all_upstreams = manager.get_all_upstream_zones();
+        let all_upstreams = manager.upstream_zones();
         assert_eq!(all_upstreams.len(), NUM_UPSTREAMS);
 
         for zone in all_upstreams.values() {
@@ -312,7 +312,7 @@ mod tests {
 
         // Verify all requests were recorded
         let final_manager = manager.read().unwrap();
-        let zone = final_manager.get_upstream_zone("concurrent_test").unwrap();
+        let zone = final_manager.upstream_zone("concurrent_test").unwrap();
 
         assert_eq!(zone.total_requests(), 10);
         assert_eq!(zone.servers.len(), 3); // server0, server1, server2
@@ -334,7 +334,7 @@ mod tests {
         );
 
         // Verify upstream zone was created
-        let upstream_zone = manager.get_upstream_zone("backend").unwrap();
+        let upstream_zone = manager.upstream_zone("backend").unwrap();
         assert_eq!(upstream_zone.name, "backend");
         assert_eq!(upstream_zone.servers.len(), 1);
 
@@ -355,7 +355,7 @@ mod tests {
         manager.update_upstream_stats("backend", "10.0.0.2:80", 150, 75, 1500, 750, 200);
         manager.update_upstream_stats("backend", "10.0.0.1:80", 120, 60, 1200, 600, 404);
 
-        let upstream_zone = manager.get_upstream_zone("backend").unwrap();
+        let upstream_zone = manager.upstream_zone("backend").unwrap();
         assert_eq!(upstream_zone.servers.len(), 2);
 
         // Check first server (2 requests)
