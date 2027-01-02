@@ -7,7 +7,10 @@
 
 use std::collections::HashMap;
 #[cfg(ngx_feature = "http_cache")]
-use std::{ffi::CStr, slice};
+use std::{
+    ffi::{c_void, CStr},
+    slice,
+};
 
 #[cfg(ngx_feature = "http_cache")]
 use ngx::ffi::{ngx_cycle, ngx_http_file_cache_t, ngx_shm_zone_t};
@@ -34,10 +37,10 @@ pub fn collect() -> HashMap<String, VtsCacheSizeStats> {
 
     // SAFETY: the modules of a cycle, and their names, are set before its
     // configuration is read.
-    let is_cache = |zone: &ngx_shm_zone_t| unsafe {
+    let is_cache = |tag: *mut c_void| unsafe {
         slice::from_raw_parts(cycle.modules, cycle.modules_n)
             .iter()
-            .any(|&m| zone.tag == m.cast() && CACHE_MODULES.contains(&CStr::from_ptr((*m).name)))
+            .any(|&m| tag == m.cast() && CACHE_MODULES.contains(&CStr::from_ptr((*m).name)))
     };
 
     let mut part = Some(&cycle.shared_memory.part);
@@ -45,16 +48,18 @@ pub fn collect() -> HashMap<String, VtsCacheSizeStats> {
         // SAFETY: the list holds `ngx_shm_zone_t`. A zone is tagged with the
         // module that added it, and the only zones these modules add are those
         // of their caches, whose `data` is the cache. Other processes write
-        // `size` meanwhile, hence the volatile read.
+        // `size` meanwhile, hence the volatile read. nginx leaves the `sync` of a
+        // zone uninitialized, so this makes no reference to a whole zone.
         unsafe {
-            for zone in slice::from_raw_parts(p.elts.cast::<ngx_shm_zone_t>(), p.nelts) {
+            let zones = p.elts.cast::<ngx_shm_zone_t>();
+            for zone in (0..p.nelts).map(|i| zones.add(i)) {
                 let (true, Ok(name)) = (
-                    is_cache(zone),
-                    std::str::from_utf8(zone.shm.name.as_bytes()),
+                    is_cache((*zone).tag),
+                    std::str::from_utf8((*zone).shm.name.as_bytes()),
                 ) else {
                     continue;
                 };
-                let cache = &*zone.data.cast::<ngx_http_file_cache_t>();
+                let cache = &*(*zone).data.cast::<ngx_http_file_cache_t>();
                 let used = (&raw const (*cache.sh).size).read_volatile();
                 out.insert(
                     name.to_owned(),
