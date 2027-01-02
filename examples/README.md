@@ -4,7 +4,7 @@ A self-contained docker compose stack that builds `nginx` with the
 `ngx_vts_rust` module, scrapes `/status` from Prometheus, and renders
 the metrics in a pre-provisioned Grafana dashboard.
 
-![Grafana dashboard rendering cache hit ratio and usage, request rates by zone and status, upstream request distribution, connection counts, and upstream request and response time percentiles](grafana/dashboard.png)
+![Grafana dashboard rendering cache hit ratio and usage, request rates by zone and status code, upstream request distribution, which upstream servers are up, connection counts, and upstream request and response time percentiles](grafana/dashboard.png)
 
 ## Layout
 
@@ -90,6 +90,9 @@ stays fast, the clients do not.
 
 - `vts_zone main 1m;` — 1 MB of shared memory for the cross-worker
   counter table.
+- `vts_measure_status_codes all;` — counts each status code, for the
+  "Server responses / sec by status code" panel. Without it the panel
+  shows the status classes.
 - `proxy_cache_path … keys_zone=cache_zone1:1m` — the cache zone whose
   name becomes the `cache_zone` label in `nginx_vts_cache_requests_total`
   and `nginx_vts_cache_usage_bytes`.
