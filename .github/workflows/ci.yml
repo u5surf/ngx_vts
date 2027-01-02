@@ -273,6 +273,7 @@ jobs:
           --with-compat \
           --with-debug \
           --with-http_ssl_module \
+          --with-http_v2_module \
           --with-http_stub_status_module \
           --add-module=${{ github.workspace }}
         make -j"$(nproc)"

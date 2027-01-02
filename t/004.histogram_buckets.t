@@ -13,7 +13,7 @@
 use Test::Nginx::Socket;
 
 repeat_each(1);
-plan tests => 24;
+plan tests => 38;
 no_shuffle();
 run_tests();
 
@@ -172,4 +172,34 @@ qq{
 [
     qr/\Ax{2048}\z/,
     qr/nginx_vts_upstream_request_duration_seconds_bucket\{upstream="backend",backend="127\.0\.0\.1:1985",le="0\.5"\} 0\n.*nginx_vts_upstream_response_duration_seconds_bucket\{upstream="backend",backend="127\.0\.0\.1:1985",le="0\.5"\} 1\n/s,
+]
+
+
+
+=== TEST 7: the average request time counts the requests that took no time
+# One that takes over a second and five that take next to nothing.
+--- http_config eval
+qq{
+    vts_zone main 1m;
+
+    server {
+        listen 1985;
+        location / { return 200 "@{[ 'x' x 2048 ]}"; }
+    }
+
+    upstream backend {
+        server 127.0.0.1:1985;
+    }
+}
+--- config
+    location /slow   { proxy_pass http://backend/; limit_rate 1k; }
+    location /fast   { proxy_pass http://backend/; }
+    location /status { vts_status; }
+--- request eval
+['GET /slow', ('GET /fast') x 5, 'GET /status']
+--- response_body_like eval
+[
+    (qr/\Ax{2048}\z/) x 6,
+    # The average, times the count, has to be the total.
+    qr/nginx_vts_upstream_request_seconds_total\{[^}]+\} ([0-9.]+)\n.*nginx_vts_upstream_request_seconds\{[^}]+\} ([0-9.]+)\n.*nginx_vts_upstream_request_duration_seconds_count\{[^}]+\} 6\n(?(?{ abs($1 - $2 * 6) > 0.01 })(?!))/s,
 ]

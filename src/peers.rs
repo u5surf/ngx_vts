@@ -35,6 +35,15 @@ pub struct PeerState {
     pub fails: u64,
 }
 
+impl PeerState {
+    /// Adds another entry of the same group with the same address. They share
+    /// a series, which is up if nginx can pick either of them. The rest stays
+    /// that of the first.
+    pub fn merge(&mut self, other: &PeerState) {
+        self.down &= other.down;
+    }
+}
+
 /// Every peer of every upstream group, keyed by `(group, peer address)`.
 ///
 /// `conf` is a request or a cycle. Returns an empty map when the upstream
@@ -135,16 +144,16 @@ unsafe fn collect_group(
             let down = (&raw const (*peer).down).read_volatile() != 0
                 || (max_fails != 0 && fails >= max_fails);
 
-            out.insert(
-                (group.to_owned(), name),
-                PeerState {
-                    down,
-                    backup,
-                    weight: (&raw const (*peer).weight).read_volatile() as i64,
-                    max_fails: max_fails as u64,
-                    fails: fails as u64,
-                },
-            );
+            let state = PeerState {
+                down,
+                backup,
+                weight: (&raw const (*peer).weight).read_volatile() as i64,
+                max_fails: max_fails as u64,
+                fails: fails as u64,
+            };
+            out.entry((group.to_owned(), name))
+                .and_modify(|first| first.merge(&state))
+                .or_insert(state);
 
             peer = (&raw const (*peer).next).read_volatile();
         }
@@ -152,5 +161,31 @@ unsafe fn collect_group(
         // The backup list, or null. Set once, before the workers start.
         list = (*list).next;
         backup = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_listed_twice_is_up_if_either_is() {
+        for (first, second, down) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let peer = |down| PeerState {
+                down,
+                backup: false,
+                weight: 1,
+                max_fails: 1,
+                fails: 0,
+            };
+            let mut state = peer(first);
+            state.merge(&peer(second));
+            assert_eq!(state, peer(down), "{first} and {second}");
+        }
     }
 }

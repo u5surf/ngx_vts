@@ -257,22 +257,15 @@ impl UpstreamCounters {
         self.request_counter += 1;
         self.in_bytes += bytes_received;
         self.out_bytes += bytes_sent;
-        if request_time > 0 {
-            self.request_time_total += request_time;
-            self.request_time_counter += 1;
-        }
-        // Unlike the average above, the histogram counts a 0 ms request
-        // time too, so its `+Inf` bucket matches `request_counter`.
+        // A time of 0 is a request that took less than a millisecond, not a
+        // missing measurement, here and for the response below.
+        self.request_time_total += request_time;
+        self.request_time_counter += 1;
         for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
             if request_time <= bound {
                 self.request_buckets[i] += 1;
             }
         }
-        // `upstream_response_time == 0` is a legitimate sub-millisecond
-        // sample (common on loopback / colocated upstreams), not a
-        // missing measurement.  Counting it preserves the histogram
-        // invariant `sum(buckets[+Inf]) == _count` and avoids dropping
-        // ~all data from fast upstreams.
         self.response_time_total += upstream_response_time;
         self.response_time_counter += 1;
         for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
@@ -1140,16 +1133,14 @@ mod tests {
     }
 
     #[test]
-    fn upstream_counters_request_time_filter_vs_response_time_no_filter() {
+    fn upstream_counters_average_counts_0_ms() {
         let mut c = UpstreamCounters::new();
         c.update(0, 0, 100, 50, 200);
         c.update(50, 0, 100, 50, 200);
         c.update(0, 30, 100, 50, 200);
 
         assert_eq!(c.request_counter, 3);
-        // request_time keeps the `> 0` filter (historical behavior;
-        // sub-ms request timings aren't the metric we care about).
-        assert_eq!(c.request_time_counter, 1);
+        assert_eq!(c.request_time_counter, 3);
         assert_eq!(c.request_time_total, 50);
         // response_time counts every sample including 0 (sub-ms is a
         // real measurement on fast upstreams).
@@ -1166,15 +1157,13 @@ mod tests {
     #[test]
     fn upstream_counters_request_buckets_track_distribution() {
         let mut c = UpstreamCounters::new();
-        // Same samples as the response-side test below, plus a 0 ms one:
-        // the average skips it, but the histogram has to count it so that
-        // its +Inf bucket matches `request_counter`.
+        // Same samples as the response-side test below, plus a 0 ms one.
         for sample in [0u64, 3, 7, 30, 75, 600, 50_000] {
             c.update(sample, 0, 0, 0, 200);
         }
 
         assert_eq!(c.request_counter, 7);
-        assert_eq!(c.request_time_counter, 6); // the average skips 0 ms
+        assert_eq!(c.request_time_counter, 7);
         assert_eq!(c.request_buckets[0], 2); // le=5    → {0,3}
         assert_eq!(c.request_buckets[1], 3); // le=10   → {0,3,7}
         assert_eq!(c.request_buckets[3], 4); // le=50   → +30

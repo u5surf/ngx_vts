@@ -17,17 +17,30 @@ use crate::upstream_stats::{
 impl PrometheusFormatter {
     /// Format upstream statistics into Prometheus metrics.
     ///
-    /// Renders nothing when no upstream has been used, as the original
-    /// leaves the whole section out.
+    /// Renders no counters when no upstream has been used, as the original
+    /// leaves the whole section out.  The state of the peers is known
+    /// without that.
     pub fn format_upstream_stats(
         &self,
         upstream_zones: &HashMap<String, UpstreamZone>,
         peer_states: &HashMap<(String, String), crate::peers::PeerState>,
     ) -> String {
         let mut output = String::new();
-        if upstream_zones.is_empty() {
-            return output;
+        if !upstream_zones.is_empty() {
+            self.format_upstream_counters(&mut output, upstream_zones);
         }
+        if !upstream_zones.is_empty() || !peer_states.is_empty() {
+            self.format_server_up(&mut output, peer_states);
+        }
+        output
+    }
+
+    /// Everything that comes from the requests.
+    fn format_upstream_counters(
+        &self,
+        output: &mut String,
+        upstream_zones: &HashMap<String, UpstreamZone>,
+    ) {
         let prefix = &self.metric_prefix;
         let rows: Vec<(String, &UpstreamServerStats)> = upstream_zones
             .iter()
@@ -119,14 +132,14 @@ impl PrometheusFormatter {
         }
 
         self.format_upstream_histogram(
-            &mut output,
+            output,
             &rows,
             "request_duration_seconds",
             "The histogram of request processing time including upstream",
             |s| (&s.request_buckets, s.request_time_total, s.request_counter),
         );
         self.format_upstream_histogram(
-            &mut output,
+            output,
             &rows,
             "response_duration_seconds",
             "The histogram of only upstream response processing time",
@@ -138,15 +151,22 @@ impl PrometheusFormatter {
                 )
             },
         );
+    }
 
-        // nginx_vts_upstream_server_up
-        //
-        // Whether a peer is in rotation is a property of the group, not of
-        // anything a request did, so it comes from `peer_states` - a walk of
-        // `uscf->peer.data` - rather than from the counters. A peer the walk
-        // did not see gets no series: the counters can outlive the group, and
-        // saying nothing is better than saying "up" about an address that is
-        // no longer configured.
+    /// `nginx_vts_upstream_server_up`.
+    ///
+    /// Whether a peer is in rotation is a property of the group, not of
+    /// anything a request did, so it comes from `peer_states` - a walk of
+    /// `uscf->peer.data` - rather than from the counters. A peer the walk
+    /// did not see gets no series: the counters can outlive the group, and
+    /// saying nothing is better than saying "up" about an address that is
+    /// no longer configured.
+    fn format_server_up(
+        &self,
+        output: &mut String,
+        peer_states: &HashMap<(String, String), crate::peers::PeerState>,
+    ) {
+        let prefix = &self.metric_prefix;
         output.push_str(&format!(
             "# HELP {prefix}upstream_server_up Upstream server status (1=up, 0=down)\n\
              # TYPE {prefix}upstream_server_up gauge\n"
@@ -160,8 +180,6 @@ impl PrometheusFormatter {
             ));
         }
         output.push('\n');
-
-        output
     }
 
     /// One `nginx_vts_upstream_<name>` classic histogram
@@ -242,6 +260,24 @@ mod tests {
         assert!(f
             .format_upstream_stats(&empty, &Default::default())
             .is_empty());
+    }
+
+    #[test]
+    fn unused_peers_are_reported_without_counters() {
+        let peer = crate::peers::PeerState {
+            down: true,
+            backup: false,
+            weight: 1,
+            max_fails: 1,
+            fails: 0,
+        };
+        let peers = HashMap::from([(("app".to_string(), "10.0.0.1:80".to_string()), peer)]);
+        assert_eq!(
+            PrometheusFormatter::new().format_upstream_stats(&HashMap::new(), &peers),
+            "# HELP nginx_vts_upstream_server_up Upstream server status (1=up, 0=down)\n\
+             # TYPE nginx_vts_upstream_server_up gauge\n\
+             nginx_vts_upstream_server_up{upstream=\"app\",backend=\"10.0.0.1:80\"} 0\n\n"
+        );
     }
 
     #[test]
