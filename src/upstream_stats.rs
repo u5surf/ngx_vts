@@ -174,18 +174,15 @@ impl UpstreamServerStats {
     /// * `request_time` - Total request processing time in milliseconds
     /// * `upstream_response_time` - Upstream response time in milliseconds
     pub fn update_timing(&mut self, request_time: u64, upstream_response_time: u64) {
-        if request_time > 0 {
-            self.request_time_total += request_time;
-            self.request_time_counter += 1;
-        }
+        // As in `shm.rs::UpstreamCounters::update`, 0 is a real sample.
+        self.request_time_total += request_time;
+        self.request_time_counter += 1;
         for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
             if request_time <= bound {
                 self.request_buckets[i] += 1;
             }
         }
 
-        // See `shm.rs::UpstreamCounters::update` for the reasoning:
-        // sub-ms (0) is a real sample, not a missing measurement.
         self.response_time_total += upstream_response_time;
         self.response_time_counter += 1;
         for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
@@ -312,20 +309,21 @@ mod tests {
 
         stats.update_timing(100, 50);
         stats.update_timing(200, 75);
+        stats.update_timing(0, 0);
 
         assert_eq!(stats.request_time_total, 300);
-        assert_eq!(stats.request_time_counter, 2);
-        assert_eq!(stats.request_buckets[4], 1); // le=100 → {100}
-        assert_eq!(stats.request_buckets[5], 2); // le=250 → {100,200}
+        assert_eq!(stats.request_time_counter, 3);
+        assert_eq!(stats.request_buckets[4], 2); // le=100 → {0,100}
+        assert_eq!(stats.request_buckets[5], 3); // le=250 → {0,100,200}
         assert_eq!(stats.response_time_total, 125);
-        assert_eq!(stats.response_time_counter, 2);
+        assert_eq!(stats.response_time_counter, 3);
 
-        assert_eq!(stats.avg_request_time(), 150.0);
-        assert_eq!(stats.avg_response_time(), 62.5);
+        assert_eq!(stats.avg_request_time(), 100.0);
+        assert_eq!(stats.avg_response_time(), 125.0 / 3.0);
 
         // 50ms ≤ le=50 (idx 3); 75ms first lands in le=100 (idx 4).
-        assert_eq!(stats.response_buckets[3], 1);
-        assert_eq!(stats.response_buckets[4], 2);
+        assert_eq!(stats.response_buckets[3], 2);
+        assert_eq!(stats.response_buckets[4], 3);
     }
 
     #[test]
