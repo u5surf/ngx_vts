@@ -202,6 +202,8 @@ pub fn hostname() -> String {
     #[cfg(not(test))]
     {
         let mut buf = [0u8; 256];
+        // SAFETY: `gethostname` writes at most `buf.len()` bytes to `buf`. It may
+        // leave out the NUL of a name that is cut off, which is handled below.
         unsafe {
             if libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) == 0 {
                 let len = buf.iter().position(|&x| x == 0).unwrap_or(buf.len());
