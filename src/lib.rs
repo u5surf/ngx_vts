@@ -97,7 +97,8 @@ static CACHE_MANAGER: std::sync::LazyLock<Arc<CacheStatsManager>> =
     std::sync::LazyLock::new(|| Arc::new(CacheStatsManager::new()));
 
 /// Update server zone statistics
-pub fn update_server_zone_stats(
+#[cfg(test)]
+pub(crate) fn update_server_zone_stats(
     server_name: &str,
     status: u16,
     bytes_in: u64,
@@ -112,7 +113,7 @@ pub fn update_server_zone_stats(
 }
 
 /// Update upstream statistics
-pub fn update_upstream_zone_stats(
+pub(crate) fn update_upstream_zone_stats(
     upstream_name: &str,
     upstream_addr: &str,
     request_time: u64,
@@ -136,8 +137,8 @@ pub fn update_upstream_zone_stats(
     );
 }
 
-/// Update connection statistics for testing
-pub fn update_connection_stats(connections: VtsConnectionStats) {
+/// Update connection statistics
+pub(crate) fn update_connection_stats(connections: VtsConnectionStats) {
     let mut manager = match VTS_MANAGER.write() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -151,7 +152,7 @@ pub fn update_connection_stats(connections: VtsConnectionStats) {
 /// [`calculate_request_time`]); the caller computes it once and shares
 /// it across every attempt of the same request.
 #[allow(clippy::too_many_arguments)]
-pub fn track_upstream_request(
+pub(crate) fn track_upstream_request(
     zone: Option<SharedZone<'_>>,
     upstream_name: &str,
     server_addr: &str,
@@ -194,7 +195,8 @@ pub fn track_upstream_request(
 ///
 /// * `zone_name` - Cache zone name
 /// * `cache_status` - Cache status string (e.g., "HIT", "MISS", "BYPASS")
-pub fn update_cache_stats(zone_name: &str, cache_status: &str) {
+#[cfg(test)]
+pub(crate) fn update_cache_stats(zone_name: &str, cache_status: &str) {
     CACHE_MANAGER.update_cache_stats(zone_name, cache_status);
 }
 
@@ -218,7 +220,7 @@ fn cache_status_str(status: u8) -> Option<&'static str> {
 /// Record a cache observation for a request that touched a cache.
 /// `cache_status` is the raw `r->upstream->cache_status`; unknown
 /// values (0 included, meaning "no cache consulted") are dropped.
-pub fn track_cache_status(zone: Option<SharedZone<'_>>, zone_name: &str, cache_status: u8) {
+pub(crate) fn track_cache_status(zone: Option<SharedZone<'_>>, zone_name: &str, cache_status: u8) {
     let Some(status_str) = cache_status_str(cache_status) else {
         return;
     };
@@ -238,25 +240,16 @@ pub fn track_cache_status(zone: Option<SharedZone<'_>>, zone_name: &str, cache_s
 /// # Returns
 ///
 /// HashMap containing all cache zone statistics
-pub fn get_all_cache_zones() -> std::collections::HashMap<String, crate::cache_stats::CacheZoneStats>
-{
+pub(crate) fn get_all_cache_zones(
+) -> std::collections::HashMap<String, crate::cache_stats::CacheZoneStats> {
     CACHE_MANAGER.get_all_cache_zones()
-}
-
-/// Check if upstream statistics collection is enabled
-#[no_mangle]
-pub extern "C" fn vts_is_upstream_stats_enabled() -> bool {
-    // For now, always return true if VTS_MANAGER is available
-    // In a full implementation, this would check configuration
-    VTS_MANAGER.read().is_ok()
 }
 
 /// Collect current nginx connection statistics.  Prefer the global
 /// `ngx_stat_*` atomics (populated by nginx when stub_status is
 /// compiled in); otherwise fall back to a cycle-table walk.
-#[no_mangle]
-pub extern "C" fn vts_collect_nginx_connections() {
-    #[cfg(not(test))]
+#[cfg(not(test))]
+pub(crate) fn vts_collect_nginx_connections() {
     unsafe {
         use ngx::ffi::*;
 
@@ -304,38 +297,14 @@ pub extern "C" fn vts_collect_nginx_connections() {
             }
         };
 
-        // Update VTS connection statistics
-        {
-            let mut manager = match VTS_MANAGER.write() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            manager.update_connection_stats(connections);
-        }
-    }
-
-    #[cfg(test)]
-    {
-        // For testing, use mock data
-        let mut manager = match VTS_MANAGER.write() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        manager.update_connection_stats(VtsConnectionStats {
-            active: 1,
-            writing: 1,
-            accepted: 16,
-            handled: 16,
-            requests: 16,
-            ..Default::default()
-        });
+        update_connection_stats(connections);
     }
 }
 
 /// Record one request against its server zone, and against `slot` when
 /// `vts_measure_status_codes` is set.  Called from the LOG_PHASE handler
 /// for every main request.
-pub fn track_server_request(
+pub(crate) fn track_server_request(
     zone: Option<SharedZone<'_>>,
     server_name: &str,
     status: u16,
@@ -360,23 +329,6 @@ pub fn track_server_request(
     if let Some(slot) = slot {
         manager.update_status_code(server_name, slot);
     }
-}
-
-/// Update VTS statistics from nginx (to be called periodically)
-/// This should be called from nginx worker process periodically to collect
-/// all types of statistics including connections, server zones, and upstream data
-#[no_mangle]
-pub extern "C" fn vts_update_statistics() {
-    // Collect nginx connection statistics
-    vts_collect_nginx_connections();
-
-    // Note: Server zone statistics are updated automatically when requests are processed
-    // via track_server_request() calls from the LOG_PHASE handler
-
-    // Note: Upstream statistics are updated automatically when upstream requests complete
-    // via track_upstream_request() calls from the LOG_PHASE handler
-
-    // Future: Could add periodic collection of other nginx internal statistics here
 }
 
 /// Module initialization, called from `module.rs`'s `postconfiguration`.
@@ -810,6 +762,65 @@ mod integration_tests {
         assert!(content.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 1"));
         assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 1024"));
         assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 2048"));
+    }
+
+    #[test]
+    fn track_server_request_counts_the_class_and_the_code() {
+        let _lock = GLOBAL_VTS_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        reset_manager();
+
+        let slot = crate::status_codes::StatusCodeSlot::Code(404);
+        track_server_request(None, "example.com", 404, 100, 200, 30, Some(slot));
+        track_server_request(None, "example.com", 200, 10, 20, 50, None);
+
+        let content = generate_vts_status_content(
+            None,
+            &Default::default(),
+            &Default::default(),
+            &crate::status_codes::MeasureStatusCodes::All,
+        );
+        for line in [
+            "nginx_vts_server_requests_total{host=\"example.com\",code=\"2xx\"} 1",
+            "nginx_vts_server_requests_total{host=\"example.com\",code=\"4xx\"} 1",
+            "nginx_vts_server_bytes_total{host=\"example.com\",direction=\"in\"} 110",
+            "nginx_vts_server_bytes_total{host=\"example.com\",direction=\"out\"} 220",
+            "nginx_vts_server_request_seconds_total{host=\"example.com\"} 0.080",
+            "nginx_vts_status_code_requests_total{host=\"example.com\",code=\"404\"} 1",
+        ] {
+            assert!(content.contains(line), "missing line: {line}");
+        }
+    }
+
+    #[test]
+    fn track_cache_status_takes_the_numbers_of_nginx() {
+        let _lock = GLOBAL_VTS_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        CACHE_MANAGER.clear();
+
+        // NGX_HTTP_CACHE_MISS to NGX_HTTP_CACHE_SCARCE, and two it does not have.
+        for status in 0..=9 {
+            track_cache_status(None, "numbers", status);
+        }
+        track_cache_status(None, "numbers", 7);
+
+        let zones = get_all_cache_zones();
+        let cache = &zones["numbers"].cache;
+        assert_eq!(cache.hit, 2);
+        assert_eq!(
+            [
+                cache.miss,
+                cache.bypass,
+                cache.expired,
+                cache.stale,
+                cache.updating,
+                cache.revalidated,
+                cache.scarce
+            ],
+            [1; 7]
+        );
     }
 
     #[test]

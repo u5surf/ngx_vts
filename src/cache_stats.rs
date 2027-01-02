@@ -56,11 +56,6 @@ pub struct CacheZoneStats {
 }
 
 impl VtsCacheStats {
-    /// Create new cache statistics with default values
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Update cache statistics based on cache status
     ///
     /// # Arguments
@@ -81,6 +76,7 @@ impl VtsCacheStats {
     }
 
     /// Get total cache requests (all cache operations)
+    #[cfg(test)]
     pub fn total_requests(&self) -> u64 {
         self.hit
             + self.miss
@@ -97,6 +93,7 @@ impl VtsCacheStats {
     /// # Returns
     ///
     /// Cache hit ratio as f64 (0.0 to 100.0), or 0.0 if no requests
+    #[cfg(test)]
     pub fn hit_ratio(&self) -> f64 {
         let total = self.total_requests();
         if total == 0 {
@@ -126,28 +123,6 @@ impl VtsCacheSizeStats {
     pub fn from_blocks(max: i64, used: i64, bsize: usize) -> Self {
         let bytes = |blocks: i64| blocks.max(0) as u64 * bsize as u64;
         Self::new(bytes(max), bytes(used))
-    }
-
-    /// Update cache size statistics
-    ///
-    /// # Arguments
-    ///
-    /// * `used_size` - Currently used cache size in bytes
-    pub fn update_used_size(&mut self, used_size: u64) {
-        self.used_size = used_size;
-    }
-
-    /// Get cache utilization percentage
-    ///
-    /// # Returns
-    ///
-    /// Cache utilization as f64 (0.0 to 100.0), or 0.0 if max_size is 0
-    pub fn utilization_percentage(&self) -> f64 {
-        if self.max_size == 0 {
-            0.0
-        } else {
-            (self.used_size as f64 / self.max_size as f64) * 100.0
-        }
     }
 }
 
@@ -275,8 +250,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_cache_stats_new() {
-        let stats = VtsCacheStats::new();
+    fn test_cache_stats_default() {
+        let stats = VtsCacheStats::default();
         assert_eq!(stats.hit, 0);
         assert_eq!(stats.miss, 0);
         assert_eq!(stats.total_requests(), 0);
@@ -285,7 +260,7 @@ mod tests {
 
     #[test]
     fn test_cache_stats_update() {
-        let mut stats = VtsCacheStats::new();
+        let mut stats = VtsCacheStats::default();
 
         stats.update_cache_status("HIT");
         stats.update_cache_status("HIT");
@@ -301,21 +276,16 @@ mod tests {
 
     #[test]
     fn test_cache_stats_unknown_status() {
-        let mut stats = VtsCacheStats::new();
+        let mut stats = VtsCacheStats::default();
         stats.update_cache_status("UNKNOWN");
         assert_eq!(stats.total_requests(), 0);
     }
 
     #[test]
     fn test_cache_size_stats() {
-        let mut size_stats = VtsCacheSizeStats::new(1000, 500);
+        let size_stats = VtsCacheSizeStats::new(1000, 500);
         assert_eq!(size_stats.max_size, 1000);
         assert_eq!(size_stats.used_size, 500);
-        assert_eq!(size_stats.utilization_percentage(), 50.0);
-
-        size_stats.update_used_size(750);
-        assert_eq!(size_stats.used_size, 750);
-        assert_eq!(size_stats.utilization_percentage(), 75.0);
     }
 
     #[test]

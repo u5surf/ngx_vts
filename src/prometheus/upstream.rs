@@ -240,13 +240,11 @@ mod tests {
         server1.responses.status_2xx = 95;
         server1.responses.status_4xx = 3;
         server1.responses.status_5xx = 2;
-        server1.down = false;
 
         let mut server2 = UpstreamServerStats::new("10.0.0.2:80");
         server2.request_counter = 50;
         server2.in_bytes = 25000;
         server2.out_bytes = 12500;
-        server2.down = true;
 
         zone.servers.insert("10.0.0.1:80".to_string(), server1);
         zone.servers.insert("10.0.0.2:80".to_string(), server2);

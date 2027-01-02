@@ -77,29 +77,6 @@ pub struct UpstreamServerStats {
     /// sample is counted, including sub-millisecond ones, so the
     /// implicit `+Inf` bucket equals `request_counter`.
     pub request_buckets: [u64; RESPONSE_TIME_BUCKET_COUNT],
-
-    // Upstream peer-state fields below are populated to defaults
-    // today and have no readers yet.  Wiring them up to the nginx
-    // upstream configuration (`ngx_http_upstream_server_t`) is one
-    // of the "What's not done yet" items in the top-level README.
-    /// Server weight from nginx configuration
-    #[allow(dead_code)]
-    pub weight: u32,
-
-    /// Max fails setting from nginx configuration
-    #[allow(dead_code)]
-    pub max_fails: u32,
-
-    /// Fail timeout setting in seconds from nginx configuration
-    #[allow(dead_code)]
-    pub fail_timeout: u32,
-
-    /// Whether this server is marked as backup
-    #[allow(dead_code)]
-    pub backup: bool,
-
-    /// Whether this server is currently marked as down
-    pub down: bool,
 }
 
 /// Statistics container for an upstream group
@@ -143,11 +120,6 @@ impl UpstreamServerStats {
             response_time_counter: 0,
             response_buckets: [0; RESPONSE_TIME_BUCKET_COUNT],
             request_buckets: [0; RESPONSE_TIME_BUCKET_COUNT],
-            weight: 1,
-            max_fails: 1,
-            fail_timeout: 10,
-            backup: false,
-            down: false,
         }
     }
 
@@ -274,7 +246,6 @@ impl UpstreamZone {
 }
 
 #[cfg(test)]
-#[allow(clippy::items_after_test_module)] // Large refactor needed to move, allow for now
 mod tests {
     use super::*;
 
@@ -285,9 +256,6 @@ mod tests {
         assert_eq!(stats.request_counter, 0);
         assert_eq!(stats.in_bytes, 0);
         assert_eq!(stats.out_bytes, 0);
-        assert_eq!(stats.weight, 1);
-        assert!(!stats.backup);
-        assert!(!stats.down);
     }
 
     #[test]
