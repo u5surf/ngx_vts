@@ -4,11 +4,14 @@
 # Build context is the repository root (see docker-compose.yml).
 
 ARG NGINX_VERSION=1.31.11
+# Of nginx-${NGINX_VERSION}.tar.gz. Change it together with the version.
+ARG NGINX_SHA256=70a9423c0adb82c6092ce2aed7b724c0fb5a50ca15749b1be36f5d76eb19915e
 
 # ---------- Stage 1: build the Rust cdylib ----------
 FROM rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS rust-build
 
 ARG NGINX_VERSION
+ARG NGINX_SHA256
 
 # nginx-sys runs ./configure during the Rust build (so we need the
 # same toolchain bits nginx itself needs), and bindgen needs libclang.
@@ -23,6 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /build
 RUN wget -q "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz" \
+    && echo "${NGINX_SHA256}  nginx-${NGINX_VERSION}.tar.gz" | sha256sum -c - \
     && tar xzf "nginx-${NGINX_VERSION}.tar.gz" \
     && mv "nginx-${NGINX_VERSION}" nginx-src \
     && rm "nginx-${NGINX_VERSION}.tar.gz" \
@@ -40,6 +44,7 @@ RUN cargo build --release
 FROM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c AS nginx-build
 
 ARG NGINX_VERSION
+ARG NGINX_SHA256
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -52,6 +57,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /build
 RUN wget -q "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz" \
+    && echo "${NGINX_SHA256}  nginx-${NGINX_VERSION}.tar.gz" | sha256sum -c - \
     && tar xzf "nginx-${NGINX_VERSION}.tar.gz" \
     && mv "nginx-${NGINX_VERSION}" nginx-src \
     && rm "nginx-${NGINX_VERSION}.tar.gz"
