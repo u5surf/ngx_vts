@@ -9,13 +9,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::{format_le_bound, label, PrometheusFormatter};
-use crate::stats::VtsServerStats;
+use crate::stats::{VtsServerStats, SUM_KEY};
 use crate::status_codes::{MeasureStatusCodes, StatusCodeSlot};
 use crate::upstream_stats::RESPONSE_TIME_BUCKET_BOUNDS_MS;
-
-/// The `host` the original module gives the row that sums every zone
-/// (`vhost_traffic_status_display_sum_key`'s default).
-const SUM_KEY: &str = "*";
 
 impl PrometheusFormatter {
     pub fn format_server_stats(&self, server_stats: &HashMap<String, VtsServerStats>) -> String {
@@ -23,6 +19,7 @@ impl PrometheusFormatter {
         let sum = sum_zones(server_stats);
         let rows: Vec<(std::borrow::Cow<'_, str>, &VtsServerStats)> = server_stats
             .iter()
+            .filter(|(host, _)| *host != SUM_KEY)
             .map(|(host, stats)| (label::escape(host), stats))
             .chain(std::iter::once((label::escape(SUM_KEY), &sum)))
             .collect();
@@ -136,6 +133,7 @@ impl PrometheusFormatter {
         }
         let rows = server_stats
             .iter()
+            .filter(|(host, _)| *host != SUM_KEY)
             .map(|(host, stats)| (label::escape(host), &stats.status_codes))
             .chain(std::iter::once((label::escape(SUM_KEY), &sum)));
 
@@ -215,6 +213,46 @@ mod tests {
             request_buckets: [10, 20, 30, 35, 40, 41, 42, 42, 42, 42, 42],
             status_codes: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn removed_zones_are_in_the_sum_and_have_no_row() {
+        let zone = |requests, code| {
+            let mut stats = VtsServerStats {
+                requests,
+                ..Default::default()
+            };
+            stats.responses.status_2xx = requests;
+            stats
+                .status_codes
+                .insert(StatusCodeSlot::Code(code), requests);
+            stats
+        };
+        let stats = HashMap::from([
+            ("a".to_string(), zone(2, 200)),
+            (SUM_KEY.to_string(), zone(5, 200)),
+        ]);
+        let formatter = PrometheusFormatter::new();
+
+        let out = formatter.format_server_stats(&stats);
+        let sums: Vec<&str> = out
+            .lines()
+            .filter(|l| l.starts_with("nginx_vts_server_requests_total{host=\"*\",code=\"2xx\"}"))
+            .collect();
+        assert_eq!(
+            sums,
+            ["nginx_vts_server_requests_total{host=\"*\",code=\"2xx\"} 7"]
+        );
+
+        let out = formatter.format_status_code_stats(&stats, &MeasureStatusCodes::All);
+        let sums: Vec<&str> = out
+            .lines()
+            .filter(|l| l.contains("host=\"*\",code=\"200\""))
+            .collect();
+        assert_eq!(
+            sums,
+            ["nginx_vts_status_code_requests_total{host=\"*\",code=\"200\"} 7"]
+        );
     }
 
     #[test]

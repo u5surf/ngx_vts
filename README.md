@@ -373,7 +373,12 @@ unused, for an hour. So where `resolve` brings new addresses all the time, as
 with the pods of a headless Kubernetes Service, count the peers in use plus
 those replaced within an hour. A peer that comes back later starts from zero,
 which `rate()` and `increase()` take for a reset. One worker checks once a
-minute. Server zones stay for as long as the zone exists.
+minute.
+
+The same goes for a server zone whose server a reload has taken out of the
+configuration. What it counted stays in the sum of all zones, `host="*"`, so
+that `rate()` of the sum sees no reset. This takes one entry, and one for each
+status code measured.
 
 When a new key cannot be allocated (the slab pool is full), it is dropped
 and existing counters keep updating. The error log says so once, and again

@@ -44,6 +44,8 @@ use std::ptr::NonNull;
 use crate::cache_stats::{CacheZoneStats, VtsCacheStats};
 #[cfg(not(test))]
 use crate::peers::PeerState;
+#[cfg(not(test))]
+use crate::stats::SUM_KEY;
 use crate::stats::{VtsRequestTimes, VtsResponseStats, VtsServerStats};
 #[cfg(not(test))]
 use crate::status_codes::MeasureStatusCodes;
@@ -83,6 +85,10 @@ pub struct ServerCounters {
     /// p50/p99 panels share a single layout.  The implicit `+Inf`
     /// bucket equals `requests` (every sample is counted).
     pub request_buckets: [u64; RESPONSE_TIME_BUCKET_COUNT],
+    /// When the zone was last in the configuration or used, as
+    /// `UpstreamCounters::last_seen_ms`.
+    #[cfg_attr(test, allow(dead_code))]
+    pub last_seen_ms: ngx_msec_t,
 }
 
 impl ServerCounters {
@@ -100,6 +106,26 @@ impl ServerCounters {
             request_time_max_ms: 0,
             request_time_min_ms: TIME_MIN_UNSET,
             request_buckets: [0; RESPONSE_TIME_BUCKET_COUNT],
+            last_seen_ms: 0,
+        }
+    }
+
+    /// Adds what another zone has counted.
+    #[cfg_attr(test, allow(dead_code))]
+    fn merge(&mut self, other: &Self) {
+        self.requests += other.requests;
+        self.bytes_in += other.bytes_in;
+        self.bytes_out += other.bytes_out;
+        self.status_1xx += other.status_1xx;
+        self.status_2xx += other.status_2xx;
+        self.status_3xx += other.status_3xx;
+        self.status_4xx += other.status_4xx;
+        self.status_5xx += other.status_5xx;
+        self.request_time_total_ms += other.request_time_total_ms;
+        self.request_time_max_ms = self.request_time_max_ms.max(other.request_time_max_ms);
+        self.request_time_min_ms = self.request_time_min_ms.min(other.request_time_min_ms);
+        for (total, bucket) in self.request_buckets.iter_mut().zip(other.request_buckets) {
+            *total += bucket;
         }
     }
 
@@ -211,13 +237,6 @@ impl UpstreamCounters {
             request_buckets: [0; RESPONSE_TIME_BUCKET_COUNT],
             last_seen_ms: 0,
         }
-    }
-
-    /// Whether the peer has been gone for `keep_ms`.  Another worker's clock can
-    /// be slightly ahead of `now_ms`, which counts as no time at all.
-    fn is_expired(&self, now_ms: ngx_msec_t, keep_ms: ngx_msec_t) -> bool {
-        let idle_ms = now_ms.wrapping_sub(self.last_seen_ms) as ngx_msec_int_t;
-        idle_ms >= 0 && idle_ms as ngx_msec_t >= keep_ms
     }
 
     /// Populate the output-side `UpstreamServerStats` consumed by the
@@ -337,6 +356,20 @@ impl CacheCounters {
         };
         out
     }
+}
+
+/// The monotonic clock of nginx, the one of `last_seen_ms`.
+#[cfg(not(test))]
+fn now_ms() -> ngx_msec_t {
+    // SAFETY: only this process writes it, between events.
+    unsafe { ngx_current_msec }
+}
+
+/// Whether an entry has been gone for `keep_ms`.  Another worker's clock can be
+/// slightly ahead of `now_ms`, which counts as no time at all.
+fn is_expired(last_seen_ms: ngx_msec_t, now_ms: ngx_msec_t, keep_ms: ngx_msec_t) -> bool {
+    let idle_ms = now_ms.wrapping_sub(last_seen_ms) as ngx_msec_int_t;
+    idle_ms >= 0 && idle_ms as ngx_msec_t >= keep_ms
 }
 
 /// Joins two names to one key, as in `"upstream\0server"`.  Names from the
@@ -630,13 +663,16 @@ impl<'r> SharedZone<'r> {
 
         // Made before the lock is taken, to hold it for less long.
         let code_key = slot.map(|slot| join_key(name, &slot.label()));
+        let now_ms = now_ms();
 
         let mut maps = self.lock();
 
         if let Some(entry) = maps.servers.get_mut(name.as_bytes()) {
+            entry.last_seen_ms = now_ms;
             entry.update(status, bytes_in, bytes_out, request_time_ms);
         } else {
             let mut counters = ServerCounters::new();
+            counters.last_seen_ms = now_ms;
             counters.update(status, bytes_in, bytes_out, request_time_ms);
             if !insert(&mut maps.servers, name.as_bytes(), counters) {
                 return self.log_full(maps);
@@ -674,8 +710,7 @@ impl<'r> SharedZone<'r> {
         }
 
         let key = join_key(upstream, server);
-        // SAFETY: only this process writes it, between events.
-        let now_ms = unsafe { ngx_current_msec };
+        let now_ms = now_ms();
         let mut maps = self.lock();
 
         if let Some(entry) = maps.upstreams.get_mut(key.as_slice()) {
@@ -704,6 +739,78 @@ impl<'r> SharedZone<'r> {
         }
     }
 
+    /// Removes the counters of the server zones that are not in `present`, those
+    /// of the configuration, and have neither been there nor been used for
+    /// `keep_ms`.
+    ///
+    /// What they counted moves to [`SUM_KEY`], so that the sum of all zones does
+    /// not go down.  Prometheus would take that for a restart, and add the whole
+    /// sum to its rate.
+    pub fn expire_servers(self, present: &HashSet<&str>, keep_ms: ngx_msec_t) {
+        let now_ms = now_ms();
+
+        let mut maps = self.lock();
+        let mut expired = HashSet::new();
+
+        for (key, entry) in maps.servers.iter_mut() {
+            let is_present =
+                std::str::from_utf8(key.as_bytes()).is_ok_and(|name| present.contains(name));
+            if is_present {
+                entry.last_seen_ms = now_ms;
+            } else if key.as_bytes() != SUM_KEY.as_bytes()
+                && is_expired(entry.last_seen_ms, now_ms, keep_ms)
+            {
+                expired.insert(key.as_bytes().to_vec());
+            }
+        }
+
+        if expired.is_empty() {
+            return;
+        }
+
+        let code_keys: Vec<Vec<u8>> = maps
+            .status_codes
+            .iter()
+            .map(|(key, _)| key.as_bytes())
+            .filter(|key| split_key(key).is_some_and(|(server, _)| expired.contains(server)))
+            .map(<[u8]>::to_vec)
+            .collect();
+
+        // Everything is removed before anything is added, so that there is room
+        // for the sum in a zone that was full.
+        let mut removed = ServerCounters::new();
+        for key in &expired {
+            if let Some(counters) = maps.servers.remove(key.as_slice()) {
+                removed.merge(&counters);
+            }
+        }
+        let mut removed_codes: HashMap<Vec<u8>, u64> = HashMap::new();
+        for key in &code_keys {
+            if let (Some((_, code)), Some(count)) =
+                (split_key(key), maps.status_codes.remove(key.as_slice()))
+            {
+                let sum_key = [SUM_KEY.as_bytes(), code].join(&0);
+                *removed_codes.entry(sum_key).or_insert(0) += count;
+            }
+        }
+
+        // There is room again: if the zone fills up once more, say so.
+        maps.full_logged = false;
+
+        if let Some(sum) = maps.servers.get_mut(SUM_KEY.as_bytes()) {
+            sum.merge(&removed);
+        } else if !insert(&mut maps.servers, SUM_KEY.as_bytes(), removed) {
+            return self.log_full(maps);
+        }
+        for (key, count) in removed_codes {
+            if let Some(sum) = maps.status_codes.get_mut(key.as_slice()) {
+                *sum += count;
+            } else if !insert(&mut maps.status_codes, &key, count) {
+                return self.log_full(maps);
+            }
+        }
+    }
+
     /// Removes the counters of the peers that are not in `peers`, the peers of
     /// all groups, and have neither been there nor been used for `keep_ms`.
     pub fn expire_upstreams(
@@ -716,8 +823,7 @@ impl<'r> SharedZone<'r> {
             .keys()
             .map(|(upstream, server)| join_key(upstream, server))
             .collect();
-        // SAFETY: only this process writes it, between events.
-        let now_ms = unsafe { ngx_current_msec };
+        let now_ms = now_ms();
 
         let mut maps = self.lock();
         let mut expired = Vec::new();
@@ -725,7 +831,7 @@ impl<'r> SharedZone<'r> {
         for (key, entry) in maps.upstreams.iter_mut() {
             if present.contains(key.as_bytes()) {
                 entry.last_seen_ms = now_ms;
-            } else if entry.is_expired(now_ms, keep_ms) {
+            } else if is_expired(entry.last_seen_ms, now_ms, keep_ms) {
                 expired.push(key.as_bytes().to_vec());
             }
         }
@@ -1014,6 +1120,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn merging_servers_gives_what_one_would_have_counted() {
+        let samples = [(200, 30), (404, 7), (101, 2_000), (302, 0), (500, 60_000)];
+        let count = |samples: &[(u16, u64)]| {
+            let mut counters = ServerCounters::new();
+            for &(status, time_ms) in samples {
+                counters.update(status, 10, 20, time_ms);
+            }
+            counters
+        };
+        let mut first = count(&samples[..2]);
+        let second = count(&samples[2..]);
+        let both = count(&samples);
+
+        first.merge(&second);
+        assert_eq!(format!("{first:?}"), format!("{both:?}"));
+
+        // Nothing was counted, so there is no shortest request either.
+        first.merge(&ServerCounters::new());
+        assert_eq!(format!("{first:?}"), format!("{both:?}"));
+    }
+
+    #[test]
     fn server_counters_accumulate_correctly() {
         let mut c = ServerCounters::new();
         c.update(200, 100, 1000, 50);
@@ -1084,14 +1212,14 @@ mod tests {
     fn upstream_counters_expire_after_the_peer_was_last_seen() {
         let mut c = UpstreamCounters::new();
         c.last_seen_ms = 1_000;
-        assert!(!c.is_expired(5_999, 5_000));
-        assert!(c.is_expired(6_000, 5_000));
+        assert!(!is_expired(c.last_seen_ms, 5_999, 5_000));
+        assert!(is_expired(c.last_seen_ms, 6_000, 5_000));
         // Seen by a worker whose clock is ahead.
-        assert!(!c.is_expired(999, 5_000));
+        assert!(!is_expired(c.last_seen_ms, 999, 5_000));
         // `ngx_current_msec` wraps around.
         c.last_seen_ms = ngx_msec_t::MAX - 99;
-        assert!(!c.is_expired(4_899, 5_000));
-        assert!(c.is_expired(4_900, 5_000));
+        assert!(!is_expired(c.last_seen_ms, 4_899, 5_000));
+        assert!(is_expired(c.last_seen_ms, 4_900, 5_000));
     }
 
     #[test]
