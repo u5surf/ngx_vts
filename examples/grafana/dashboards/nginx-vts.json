@@ -137,7 +137,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Server responses / sec by status class",
+      "title": "Server responses / sec by status code",
       "id": 4,
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "x": 12, "y": 6, "w": 12, "h": 7 },
@@ -161,7 +161,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (code) (rate(nginx_vts_server_requests_total{host=\"*\"}[1m]))",
+          "expr": "sum by (code) (rate(nginx_vts_status_code_requests_total{host=\"*\"}[1m])) or (sum by (code) (rate(nginx_vts_server_requests_total{host=\"*\"}[1m])) unless on() nginx_vts_status_code_requests_total{host=\"*\"})",
           "legendFormat": "{{code}}"
         }
       ]
@@ -201,7 +201,7 @@
       "title": "Upstream responses / sec by status class",
       "id": 8,
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 0, "y": 20, "w": 12, "h": 8 },
+      "gridPos": { "x": 0, "y": 26, "w": 12, "h": 8 },
       "fieldConfig": {
         "defaults": {
           "unit": "reqps",
@@ -232,7 +232,7 @@
       "title": "Upstream response time percentiles (p50/p90/p99)",
       "id": 7,
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 12, "y": 20, "w": 12, "h": 8 },
+      "gridPos": { "x": 12, "y": 26, "w": 12, "h": 8 },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -302,7 +302,7 @@
       "title": "Upstream request time percentiles (p50/p90/p99)",
       "id": 9,
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 0, "y": 28, "w": 12, "h": 8 },
+      "gridPos": { "x": 0, "y": 34, "w": 12, "h": 8 },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -342,7 +342,7 @@
       "title": "Upstream p99: request (client view) vs response (upstream only)",
       "id": 10,
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 12, "y": 28, "w": 12, "h": 8 },
+      "gridPos": { "x": 12, "y": 34, "w": 12, "h": 8 },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -369,6 +369,41 @@
           "refId": "B",
           "expr": "histogram_quantile(0.99, sum by (le, upstream) (rate(nginx_vts_upstream_response_duration_seconds_bucket[1m])))",
           "legendFormat": "response {{upstream}}"
+        }
+      ]
+    },
+    {
+      "type": "state-timeline",
+      "title": "Upstream servers up",
+      "id": 12,
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 20, "w": 24, "h": 6 },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "fillOpacity": 70, "lineWidth": 0 },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": { "text": "down", "color": "red", "index": 0 },
+                "1": { "text": "up", "color": "green", "index": 1 }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "legend": { "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "single" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min by (upstream, backend) (nginx_vts_upstream_server_up)",
+          "legendFormat": "{{upstream}} -> {{backend}}"
         }
       ]
     }
