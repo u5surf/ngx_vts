@@ -26,6 +26,21 @@ pub struct VtsResponseStats {
     pub status_5xx: u64,
 }
 
+impl VtsResponseStats {
+    /// Counts one response.  A status outside of 100 to 599 has no class: nginx
+    /// has 0 for a request that ended before it got one.
+    pub fn count(&mut self, status: u16) {
+        match status {
+            100..=199 => self.status_1xx += 1,
+            200..=299 => self.status_2xx += 1,
+            300..=399 => self.status_3xx += 1,
+            400..=499 => self.status_4xx += 1,
+            500..=599 => self.status_5xx += 1,
+            _ => {}
+        }
+    }
+}
+
 /// Request-time aggregate (in seconds).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(not(test), allow(dead_code))] // Only tests read the minimum and the maximum.
@@ -84,4 +99,22 @@ pub struct VtsConnectionStats {
     pub handled: u64,
     /// Total client requests.
     pub requests: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_response_is_counted_in_its_class_only() {
+        let mut responses = VtsResponseStats::default();
+        for status in [0, 99, 100, 200, 299, 302, 404, 499, 500, 599, 600] {
+            responses.count(status);
+        }
+        assert_eq!(responses.status_1xx, 1);
+        assert_eq!(responses.status_2xx, 2);
+        assert_eq!(responses.status_3xx, 1);
+        assert_eq!(responses.status_4xx, 2);
+        assert_eq!(responses.status_5xx, 2);
+    }
 }

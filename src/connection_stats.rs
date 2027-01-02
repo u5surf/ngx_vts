@@ -24,22 +24,7 @@ use std::ffi::CStr;
 #[cfg(not(test))]
 use std::sync::OnceLock;
 
-/// One snapshot of nginx's connection-state counters.  All values are
-/// taken from the same source as `stub_status`, but because each
-/// atomic is read independently the snapshot is not consistent across
-/// counters.  That's fine for monitoring — the drift between reads is
-/// sub-microsecond.
-#[derive(Clone, Copy, Debug, Default)]
-#[cfg_attr(test, allow(dead_code))] // Read only by the collector, which unit tests stub out.
-pub struct ConnectionStats {
-    pub active: u64,
-    pub reading: u64,
-    pub writing: u64,
-    pub waiting: u64,
-    pub accepted: u64,
-    pub handled: u64,
-    pub requests: u64,
-}
+use crate::stats::VtsConnectionStats;
 
 /// Resolved pointers to the seven `ngx_stat_*` atomics.  Populated
 /// once via `dlsym`; remains `None` on nginx builds without
@@ -106,9 +91,12 @@ fn resolve_pointers() -> Option<StatPointers> {
 
 /// Sample all seven counters in one call.  Returns `None` when nginx
 /// was built without `stub_status` and the symbols cannot be found.
+///
+/// Each one is read on its own, so a request in between can show up in only
+/// some of them.  `stub_status` has the same gap.
 #[cfg(not(test))]
 #[allow(clippy::unnecessary_cast)] // `ngx_atomic_t` is `c_ulong`, which is 32-bit on some targets.
-pub fn read() -> Option<ConnectionStats> {
+pub fn read() -> Option<VtsConnectionStats> {
     let ptrs = STAT_POINTERS.get_or_init(resolve_pointers).as_ref()?;
     // SAFETY: `ptrs` are non-null pointers into nginx's global state,
     // populated once before workers fork and never freed.  The atomics
@@ -116,7 +104,7 @@ pub fn read() -> Option<ConnectionStats> {
     // plain read here observes the latest committed value (this is the
     // same access pattern `stub_status` itself uses).
     unsafe {
-        Some(ConnectionStats {
+        Some(VtsConnectionStats {
             active: *ptrs.active as u64,
             reading: *ptrs.reading as u64,
             writing: *ptrs.writing as u64,
@@ -132,7 +120,7 @@ pub fn read() -> Option<ConnectionStats> {
 /// that exports the atomics, so we pretend the build doesn't have
 /// `stub_status` and let callers exercise their fallback path.
 #[cfg(test)]
-pub fn read() -> Option<ConnectionStats> {
+pub fn read() -> Option<VtsConnectionStats> {
     None
 }
 

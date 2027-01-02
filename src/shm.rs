@@ -49,8 +49,7 @@ use crate::stats::{VtsRequestTimes, VtsResponseStats, VtsServerStats};
 use crate::status_codes::MeasureStatusCodes;
 use crate::status_codes::StatusCodeSlot;
 use crate::upstream_stats::{
-    UpstreamServerStats, UpstreamZone, VtsResponseStats as UpstreamResp,
-    RESPONSE_TIME_BUCKET_BOUNDS_MS, RESPONSE_TIME_BUCKET_COUNT,
+    count_in_buckets, UpstreamServerStats, UpstreamZone, RESPONSE_TIME_BUCKET_COUNT,
 };
 
 /// Sanity upper bound on the byte length of a single key.  The matched
@@ -151,20 +150,12 @@ impl ServerCounters {
         self.bytes_in += bytes_in;
         self.bytes_out += bytes_out;
         self.request_time_total_ms += request_time_ms;
-        if request_time_ms > self.request_time_max_ms {
-            self.request_time_max_ms = request_time_ms;
-        }
-        if request_time_ms < self.request_time_min_ms {
-            self.request_time_min_ms = request_time_ms;
-        }
+        self.request_time_max_ms = self.request_time_max_ms.max(request_time_ms);
+        self.request_time_min_ms = self.request_time_min_ms.min(request_time_ms);
         // Histogram: every sample lands somewhere (sub-ms requests
         // count in `le=0.005` and above).  `_count` is `requests` and
         // `_sum` is `request_time_total_ms / 1000`.
-        for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
-            if request_time_ms <= bound {
-                self.request_buckets[i] += 1;
-            }
-        }
+        count_in_buckets(&mut self.request_buckets, request_time_ms);
         match status {
             100..=199 => self.status_1xx += 1,
             200..=299 => self.status_2xx += 1,
@@ -236,7 +227,7 @@ impl UpstreamCounters {
         stats.request_counter = self.request_counter;
         stats.in_bytes = self.in_bytes;
         stats.out_bytes = self.out_bytes;
-        stats.responses = UpstreamResp {
+        stats.responses = VtsResponseStats {
             status_1xx: self.status_1xx,
             status_2xx: self.status_2xx,
             status_3xx: self.status_3xx,
@@ -267,18 +258,10 @@ impl UpstreamCounters {
         // missing measurement, here and for the response below.
         self.request_time_total_ms += request_time_ms;
         self.request_time_counter += 1;
-        for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
-            if request_time_ms <= bound {
-                self.request_buckets[i] += 1;
-            }
-        }
+        count_in_buckets(&mut self.request_buckets, request_time_ms);
         self.response_time_total_ms += upstream_response_time_ms;
         self.response_time_counter += 1;
-        for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
-            if upstream_response_time_ms <= bound {
-                self.response_buckets[i] += 1;
-            }
-        }
+        count_in_buckets(&mut self.response_buckets, upstream_response_time_ms);
         match status {
             100..=199 => self.status_1xx += 1,
             200..=299 => self.status_2xx += 1,
@@ -973,9 +956,8 @@ pub unsafe extern "C" fn vts_init_shm_zone(
     }
     let shm_zone_ref = &mut *shm_zone;
 
-    let mut alloc = match SlabPool::from_shm_zone(shm_zone_ref) {
-        Some(a) => a,
-        None => return NGX_ERROR,
+    let Some(mut alloc) = SlabPool::from_shm_zone(shm_zone_ref) else {
+        return NGX_ERROR;
     };
 
     // The slab pool's `data` field lives in the shared memory itself, so
@@ -1000,13 +982,12 @@ pub unsafe extern "C" fn vts_init_shm_zone(
 
     // First time: create empty maps inside the slab pool and store them
     // inside a `VtsShared` allocated from the same pool.
-    let shared_ptr = match new_shared(&alloc) {
-        Ok(p) => p.as_ptr(),
-        Err(AllocError) => return NGX_ERROR,
+    let Ok(shared) = new_shared(&alloc) else {
+        return NGX_ERROR;
     };
 
-    shm_zone_ref.data = shared_ptr as *mut c_void;
-    alloc.as_mut().data = shared_ptr as *mut c_void;
+    shm_zone_ref.data = shared.as_ptr().cast();
+    alloc.as_mut().data = shared.as_ptr().cast();
 
     NGX_OK
 }

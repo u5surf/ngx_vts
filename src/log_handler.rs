@@ -1,7 +1,6 @@
 //! LOG_PHASE request handler.
 //!
-//! This is the former `src/ngx_vts_wrapper.c`, ported to Rust.  nginx
-//! runs this handler once per request after the response has been
+//! nginx runs this handler once per request after the response has been
 //! sent; it reads the request, upstream and cache state straight off
 //! `ngx_http_request_t` and feeds the crate's stats tables.
 //!
@@ -287,7 +286,6 @@ fn cache_use<'a>(_: &'a ngx_http_upstream_t, _: &'a ngx_http_request_t) -> Optio
 
 /// Register the handlers.  Must be called from the module's
 /// `postconfiguration`.
-///
 pub(crate) fn register(cf: &mut ngx_conf_t) -> bool {
     add_phase_handler::<VtsRedirectHandler>(cf).is_ok()
         && add_phase_handler::<VtsLogHandler>(cf).is_ok()

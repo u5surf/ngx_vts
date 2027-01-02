@@ -68,10 +68,8 @@ impl VtsStatsManager {
             .or_insert(0) += 1;
     }
 
-    // --- Upstream Zone Management ---
-
     /// Update upstream statistics
-    #[allow(clippy::too_many_arguments)] // Matches nginx API requirements
+    #[allow(clippy::too_many_arguments)]
     pub fn update_upstream_stats(
         &mut self,
         upstream_name: &str,
@@ -89,15 +87,10 @@ impl VtsStatsManager {
 
         let server_stats = upstream_zone.server_entry(upstream_addr);
 
-        // Update counters
         server_stats.request_counter += 1;
         server_stats.in_bytes += bytes_received;
         server_stats.out_bytes += bytes_sent;
-
-        // Update response status
-        server_stats.update_response_status(status_code);
-
-        // Update timing
+        server_stats.responses.count(status_code);
         server_stats.update_timing(request_time_ms, upstream_response_time_ms);
     }
 

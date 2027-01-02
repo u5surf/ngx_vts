@@ -57,10 +57,6 @@ pub struct CacheZoneStats {
 
 impl VtsCacheStats {
     /// Update cache statistics based on cache status
-    ///
-    /// # Arguments
-    ///
-    /// * `cache_status` - Cache status string (e.g., "HIT", "MISS", "BYPASS")
     pub fn update_cache_status(&mut self, cache_status: &str) {
         match cache_status.to_uppercase().as_str() {
             "HIT" => self.hit += 1,
@@ -89,10 +85,6 @@ impl VtsCacheStats {
     }
 
     /// Get cache hit ratio as percentage
-    ///
-    /// # Returns
-    ///
-    /// Cache hit ratio as f64 (0.0 to 100.0), or 0.0 if no requests
     #[cfg(test)]
     pub fn hit_ratio(&self) -> f64 {
         let total = self.total_requests();
@@ -106,11 +98,6 @@ impl VtsCacheStats {
 
 impl VtsCacheSizeStats {
     /// Create new cache size statistics
-    ///
-    /// # Arguments
-    ///
-    /// * `max_bytes` - Maximum cache size in bytes
-    /// * `used_bytes` - Currently used cache size in bytes
     pub fn new(max_bytes: u64, used_bytes: u64) -> Self {
         Self {
             max_bytes,
@@ -128,10 +115,6 @@ impl VtsCacheSizeStats {
 
 impl CacheZoneStats {
     /// Create new cache zone statistics
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - Cache zone name
     pub fn new(name: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -141,10 +124,6 @@ impl CacheZoneStats {
     }
 
     /// Update cache status for this zone
-    ///
-    /// # Arguments
-    ///
-    /// * `cache_status` - Cache status string (e.g., "HIT", "MISS", "BYPASS")
     pub fn update_cache_status(&mut self, cache_status: &str) {
         self.cache.update_cache_status(cache_status);
     }
@@ -181,11 +160,6 @@ impl CacheStatsManager {
     }
 
     /// Update cache statistics for a specific zone
-    ///
-    /// # Arguments
-    ///
-    /// * `zone_name` - Cache zone name
-    /// * `cache_status` - Cache status string (e.g., "HIT", "MISS", "BYPASS")
     pub fn update_cache_stats(&self, zone_name: &str, cache_status: &str) {
         let mut zones = self
             .cache_zones
@@ -198,14 +172,6 @@ impl CacheStatsManager {
     }
 
     /// Get cache statistics for a specific zone
-    ///
-    /// # Arguments
-    ///
-    /// * `zone_name` - Cache zone name
-    ///
-    /// # Returns
-    ///
-    /// Option containing CacheZoneStats if zone exists
     #[cfg(test)]
     pub fn cache_zone(&self, zone_name: &str) -> Option<CacheZoneStats> {
         let zones = self
@@ -216,10 +182,6 @@ impl CacheStatsManager {
     }
 
     /// Get all cache zone statistics
-    ///
-    /// # Returns
-    ///
-    /// HashMap containing all cache zone statistics
     pub fn snapshot_caches(&self) -> HashMap<String, CacheZoneStats> {
         let zones = self
             .cache_zones

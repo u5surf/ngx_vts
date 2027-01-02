@@ -16,7 +16,6 @@
 use std::collections::HashMap;
 
 use crate::shm::SharedZone;
-use crate::upstream_stats::UpstreamZone;
 
 #[cfg(not(test))]
 use ngx::ffi::ngx_time;
@@ -120,13 +119,10 @@ pub(super) fn format_le_bound(seconds: f64) -> String {
 
 /// Generate VTS status content.
 ///
-/// Creates a comprehensive status report including server
-/// information, connection statistics, and request metrics.
-///
 /// `zone` is the shared zone to report, `None` without a `vts_zone`.
 pub fn generate_vts_status_content(
     zone: Option<SharedZone<'_>>,
-    peer_states: &std::collections::HashMap<(String, String), crate::peers::PeerState>,
+    peer_states: &HashMap<(String, String), crate::peers::PeerState>,
     cache_sizes: &HashMap<String, crate::cache_stats::VtsCacheSizeStats>,
     measure_status_codes: &crate::status_codes::MeasureStatusCodes,
 ) -> String {
@@ -145,16 +141,12 @@ pub fn generate_vts_status_content(
     // single-worker development setups that haven't declared a zone).
     let server_zone_stats =
         zone.map_or_else(|| manager.snapshot_servers(), SharedZone::snapshot_servers);
-    let upstream_owned = zone.map(SharedZone::snapshot_upstreams);
-    let upstream_zones: &HashMap<String, UpstreamZone> = match upstream_owned.as_ref() {
-        Some(m) => m,
-        None => manager.upstream_zones(),
-    };
+    let shared_upstream_zones = zone.map(SharedZone::snapshot_upstreams);
+    let upstream_zones = shared_upstream_zones
+        .as_ref()
+        .unwrap_or_else(|| manager.upstream_zones());
 
-    let mut content = String::new();
-
-    // Header information
-    content.push_str(&format!(
+    let mut content = format!(
         "# nginx-vts-rust\n\
          # Version: {}\n\
          # Hostname: {}\n\
@@ -162,13 +154,12 @@ pub fn generate_vts_status_content(
          \n\
          # VTS Status: Active\n\
          # Module: nginx-vts-rust\n\
-         \n",
+         \n\
+         # Prometheus Metrics:\n",
         env!("CARGO_PKG_VERSION"),
         hostname(),
         current_time_sec()
-    ));
-
-    content.push_str("# Prometheus Metrics:\n");
+    );
 
     content.push_str(&formatter.format_nginx_info(
         &hostname(),

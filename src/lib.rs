@@ -9,7 +9,7 @@
 // unit-test binary.
 #[cfg(not(test))]
 use ngx::ffi::*;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, RwLockWriteGuard};
 
 use crate::cache_stats::CacheStatsManager;
 use crate::shm::SharedZone;
@@ -92,6 +92,12 @@ fn request_time_ms_since(start_sec: u64, start_msec: u64) -> u64 {
 static VTS_MANAGER: std::sync::LazyLock<Arc<RwLock<VtsStatsManager>>> =
     std::sync::LazyLock::new(|| Arc::new(RwLock::new(VtsStatsManager::new())));
 
+/// The manager, also after a panic in another thread that had it: the counters
+/// are still good enough to go on with.
+fn stats_manager_mut() -> RwLockWriteGuard<'static, VtsStatsManager> {
+    VTS_MANAGER.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Global cache statistics manager
 static CACHE_MANAGER: std::sync::LazyLock<Arc<CacheStatsManager>> =
     std::sync::LazyLock::new(|| Arc::new(CacheStatsManager::new()));
@@ -105,10 +111,7 @@ pub(crate) fn update_server_zone_stats(
     bytes_out: u64,
     request_time_ms: u64,
 ) {
-    let mut manager = match VTS_MANAGER.write() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut manager = stats_manager_mut();
     manager.update_server_stats(server_name, status, bytes_in, bytes_out, request_time_ms);
 }
 
@@ -122,10 +125,7 @@ pub(crate) fn update_upstream_zone_stats(
     bytes_received: u64,
     status_code: u16,
 ) {
-    let mut manager = match VTS_MANAGER.write() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut manager = stats_manager_mut();
     manager.update_upstream_stats(
         upstream_name,
         upstream_addr,
@@ -139,10 +139,7 @@ pub(crate) fn update_upstream_zone_stats(
 
 /// Update connection statistics
 pub(crate) fn update_connection_stats(connections: VtsConnectionStats) {
-    let mut manager = match VTS_MANAGER.write() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut manager = stats_manager_mut();
     manager.update_connection_stats(connections);
 }
 
@@ -190,11 +187,6 @@ pub(crate) fn track_upstream_request(
 }
 
 /// Update cache statistics for a specific zone
-///
-/// # Arguments
-///
-/// * `zone_name` - Cache zone name
-/// * `cache_status` - Cache status string (e.g., "HIT", "MISS", "BYPASS")
 #[cfg(test)]
 pub(crate) fn update_cache_stats(zone_name: &str, cache_status: &str) {
     CACHE_MANAGER.update_cache_stats(zone_name, cache_status);
@@ -236,69 +228,43 @@ pub(crate) fn track_cache_status(zone: Option<SharedZone<'_>>, zone_name: &str, 
 }
 
 /// Get all cache zone statistics
-///
-/// # Returns
-///
-/// HashMap containing all cache zone statistics
 pub(crate) fn snapshot_caches(
 ) -> std::collections::HashMap<String, crate::cache_stats::CacheZoneStats> {
     CACHE_MANAGER.snapshot_caches()
 }
 
-/// Collect current nginx connection statistics.  Prefer the global
-/// `ngx_stat_*` atomics (populated by nginx when stub_status is
-/// compiled in); otherwise fall back to a cycle-table walk.
+/// Takes the connection statistics from nginx: from the counters of
+/// `stub_status` if nginx was built with it, or else by counting the
+/// connections of this worker.
 #[cfg(not(test))]
 pub(crate) fn collect_connections() {
-    unsafe {
-        use ngx::ffi::*;
-
-        // Preferred path: read the global atomics nginx itself uses to
-        // power stub_status (available only when nginx was built with
-        // `--with-http_stub_status_module`).  Pure-Rust dlsym lookup
-        // in `crate::connection_stats` returns None when the symbols
-        // aren't present, which gracefully falls back to the
-        // cycle-table walk below.
-        let connections = if let Some(s) = crate::connection_stats::read() {
-            VtsConnectionStats {
-                active: s.active,
-                reading: s.reading,
-                writing: s.writing,
-                waiting: s.waiting,
-                accepted: s.accepted,
-                handled: s.handled,
-                requests: s.requests,
-            }
-        } else {
-            let cycle = ngx_cycle;
-            if cycle.is_null() {
-                return;
-            }
-            let connection_n = (*cycle).connection_n;
-            let connections = (*cycle).connections;
-            if connections.is_null() {
-                return;
-            }
-            let mut active = 0u64;
-            for i in 0..connection_n {
-                let conn = connections.add(i);
-                if !conn.is_null() && (*conn).fd != -1 {
-                    active += 1;
-                }
-            }
-            // No real per-state signal without the atomics; leave
-            // them at zero rather than fabricate values.  Treat
-            // accepted/handled as a coarse proxy for active.
-            VtsConnectionStats {
-                active,
-                accepted: active,
-                handled: active,
-                ..Default::default()
-            }
-        };
-
+    if let Some(connections) = connection_stats::read().or_else(count_connections) {
         update_connection_stats(connections);
     }
+}
+
+/// The open connections of this worker. The table does not say what they are
+/// doing, so the states stay at zero rather than show a made-up value, and
+/// `accepted` and `handled` are only as many as are open now.
+#[cfg(not(test))]
+fn count_connections() -> Option<VtsConnectionStats> {
+    // SAFETY: a worker has one cycle, and allocates `connection_n` connections
+    // for it before it handles any request.
+    let connections = unsafe {
+        let cycle = ngx_cycle.as_ref()?;
+        if cycle.connections.is_null() {
+            return None;
+        }
+        std::slice::from_raw_parts(cycle.connections, cycle.connection_n)
+    };
+    let active = connections.iter().filter(|c| c.fd != -1).count() as u64;
+
+    Some(VtsConnectionStats {
+        active,
+        accepted: active,
+        handled: active,
+        ..Default::default()
+    })
 }
 
 /// Record one request against its server zone, and against `slot` when
@@ -328,10 +294,7 @@ pub(crate) fn track_server_request(
     }
 
     // One lock for both, as in shared memory.
-    let mut manager = match VTS_MANAGER.write() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut manager = stats_manager_mut();
     manager.update_server_stats(server_name, status, bytes_in, bytes_out, request_time_ms);
     if let Some(slot) = slot {
         manager.update_status_code(server_name, slot);
@@ -375,10 +338,7 @@ mod integration_tests {
 
         // Create completely fresh manager state for this test to avoid race conditions
         {
-            let mut manager = match VTS_MANAGER.write() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut manager = stats_manager_mut();
 
             // Complete reset to ensure deterministic test state
             *manager = VtsStatsManager::new();
@@ -459,10 +419,6 @@ mod integration_tests {
         assert!(status_content.contains("192.168.1.10:80"));
         assert!(status_content.contains("192.168.1.11:80"));
         assert!(status_content.contains("test1-api_pool"));
-
-        println!("=== Generated VTS Status Content ===");
-        println!("{}", status_content);
-        println!("=== End VTS Status Content ===");
     }
 
     #[test]
@@ -473,10 +429,7 @@ mod integration_tests {
 
         // Create completely fresh manager state for this test
         {
-            let mut manager = match VTS_MANAGER.write() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut manager = stats_manager_mut();
             *manager = VtsStatsManager::new();
         }
 
@@ -520,10 +473,6 @@ mod integration_tests {
         );
 
         let content = status_content();
-
-        println!("=== ISSUE6 Complete Metrics Output ===");
-        println!("{}", content);
-        println!("=== End ISSUE6 Output ===");
 
         // Verify nginx_vts_info metric
         assert!(content.contains("# HELP nginx_vts_info Nginx info"));
@@ -576,19 +525,9 @@ mod integration_tests {
 
         // Create completely fresh manager state for this test
         {
-            let mut manager = match VTS_MANAGER.write() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut manager = stats_manager_mut();
             *manager = VtsStatsManager::new();
         }
-
-        let initial_content = status_content();
-        let _initial_backend_requests = if initial_content.contains("test3-persistence_backend") {
-            1
-        } else {
-            0
-        };
 
         // Add stats - two requests to same server, one request to different server with unique identifiers
         update_upstream_zone_stats(
@@ -671,10 +610,7 @@ mod integration_tests {
     // ---------- helpers ----------
 
     fn reset_manager() {
-        let mut manager = match VTS_MANAGER.write() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut manager = stats_manager_mut();
         *manager = VtsStatsManager::new();
     }
 

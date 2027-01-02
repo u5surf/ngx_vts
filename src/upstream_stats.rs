@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 
+use crate::stats::VtsResponseStats;
+
 /// Cumulative bucket upper bounds (in milliseconds) for the upstream
 /// response-time histogram.  Mirrors the Prometheus client_golang
 /// `DefBuckets` set, just expressed in milliseconds so the on-the-wire
@@ -16,25 +18,19 @@ pub const RESPONSE_TIME_BUCKET_BOUNDS_MS: [u64; 11] =
 /// Number of histogram buckets (excluding `+Inf`, which is implicit).
 pub const RESPONSE_TIME_BUCKET_COUNT: usize = RESPONSE_TIME_BUCKET_BOUNDS_MS.len();
 
-/// Response statistics structure (reused from stats.rs design)
-#[derive(Debug, Clone, Default)]
-pub struct VtsResponseStats {
-    /// 1xx status responses
-    pub status_1xx: u64,
-    /// 2xx status responses  
-    pub status_2xx: u64,
-    /// 3xx status responses
-    pub status_3xx: u64,
-    /// 4xx status responses
-    pub status_4xx: u64,
-    /// 5xx status responses
-    pub status_5xx: u64,
+/// Counts a sample of `time_ms` in every bucket of a histogram that it fits
+/// in.  One of 0 ms took less than a millisecond, and is counted like any other.
+pub fn count_in_buckets(buckets: &mut [u64; RESPONSE_TIME_BUCKET_COUNT], time_ms: u64) {
+    for (count, bound_ms) in buckets.iter_mut().zip(RESPONSE_TIME_BUCKET_BOUNDS_MS) {
+        if time_ms <= bound_ms {
+            *count += 1;
+        }
+    }
 }
 
 /// Statistics for an individual upstream server
 ///
-/// Contains comprehensive metrics about a specific upstream server including
-/// request/response data, timing information, and nginx configuration status.
+/// Only what its requests say: whether it is up comes from [`crate::peers`].
 #[derive(Debug, Clone)]
 pub struct UpstreamServerStats {
     /// Server address in format "host:port" (e.g., "10.10.10.11:80").
@@ -52,7 +48,7 @@ pub struct UpstreamServerStats {
     /// Total bytes sent to this server
     pub out_bytes: u64,
 
-    /// Response status code statistics (reusing existing structure)
+    /// Response status code statistics
     pub responses: VtsResponseStats,
 
     /// Total request processing time in milliseconds
@@ -99,14 +95,6 @@ pub struct UpstreamZone {
 
 impl UpstreamServerStats {
     /// Create new upstream server statistics with default values
-    ///
-    /// # Arguments
-    ///
-    /// * `server` - Server address string (e.g., "10.10.10.11:80")
-    ///
-    /// # Returns
-    ///
-    /// New UpstreamServerStats instance with zero counters
     pub fn new(server: &str) -> Self {
         Self {
             server: server.to_string(),
@@ -123,52 +111,18 @@ impl UpstreamServerStats {
         }
     }
 
-    /// Update response status statistics
-    ///
-    /// # Arguments
-    ///
-    /// * `status_code` - HTTP status code from upstream response
-    pub fn update_response_status(&mut self, status_code: u16) {
-        match status_code {
-            100..=199 => self.responses.status_1xx += 1,
-            200..=299 => self.responses.status_2xx += 1,
-            300..=399 => self.responses.status_3xx += 1,
-            400..=499 => self.responses.status_4xx += 1,
-            500..=599 => self.responses.status_5xx += 1,
-            _ => {}
-        }
-    }
-
-    /// Update timing statistics
-    ///
-    /// # Arguments
-    ///
-    /// * `request_time_ms` - Total request processing time in milliseconds
-    /// * `upstream_response_time_ms` - Upstream response time in milliseconds
+    /// Adds the times of one attempt.
     pub fn update_timing(&mut self, request_time_ms: u64, upstream_response_time_ms: u64) {
-        // As in `shm.rs::UpstreamCounters::update`, 0 is a real sample.
         self.request_time_total_ms += request_time_ms;
         self.request_time_counter += 1;
-        for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
-            if request_time_ms <= bound {
-                self.request_buckets[i] += 1;
-            }
-        }
+        count_in_buckets(&mut self.request_buckets, request_time_ms);
 
         self.response_time_total_ms += upstream_response_time_ms;
         self.response_time_counter += 1;
-        for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
-            if upstream_response_time_ms <= bound {
-                self.response_buckets[i] += 1;
-            }
-        }
+        count_in_buckets(&mut self.response_buckets, upstream_response_time_ms);
     }
 
     /// Get average request processing time
-    ///
-    /// # Returns
-    ///
-    /// Average request time in milliseconds, or 0.0 if no requests recorded
     pub fn avg_request_time_ms(&self) -> f64 {
         if self.request_time_counter > 0 {
             self.request_time_total_ms as f64 / self.request_time_counter as f64
@@ -178,10 +132,6 @@ impl UpstreamServerStats {
     }
 
     /// Get average upstream response time
-    ///
-    /// # Returns
-    ///
-    /// Average response time in milliseconds, or 0.0 if no responses recorded
     pub fn avg_response_time_ms(&self) -> f64 {
         if self.response_time_counter > 0 {
             self.response_time_total_ms as f64 / self.response_time_counter as f64
@@ -193,14 +143,6 @@ impl UpstreamServerStats {
 
 impl UpstreamZone {
     /// Create new upstream zone
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - Name of the upstream group
-    ///
-    /// # Returns
-    ///
-    /// New UpstreamZone instance with empty servers map
     pub fn new(name: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -208,15 +150,7 @@ impl UpstreamZone {
         }
     }
 
-    /// Get or create server statistics entry
-    ///
-    /// # Arguments
-    ///
-    /// * `server_addr` - Server address string
-    ///
-    /// # Returns
-    ///
-    /// Mutable reference to server statistics
+    /// The statistics of a server, added with zeros if it has none yet
     pub fn server_entry(&mut self, server_addr: &str) -> &mut UpstreamServerStats {
         self.servers
             .entry(server_addr.to_string())
@@ -232,11 +166,6 @@ impl UpstreamZone {
     }
 
     /// Get total bytes transferred (in + out) for all servers
-    ///
-    /// # Returns
-    ///
-    /// Tuple of (total_in_bytes, total_out_bytes).  Test helper —
-    /// see [`UpstreamZone::total_requests`] for rationale.
     #[cfg(test)]
     pub fn total_bytes(&self) -> (u64, u64) {
         let total_in = self.servers.values().map(|s| s.in_bytes).sum();
@@ -248,6 +177,15 @@ impl UpstreamZone {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sample_is_counted_from_its_bucket_upwards() {
+        let mut buckets = [0; RESPONSE_TIME_BUCKET_COUNT];
+        for time_ms in [0, 5, 6, 10_000, 10_001] {
+            count_in_buckets(&mut buckets, time_ms);
+        }
+        assert_eq!(buckets, [2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4]);
+    }
 
     #[test]
     fn test_upstream_server_stats_new() {
@@ -262,9 +200,9 @@ mod tests {
     fn test_update_response_status() {
         let mut stats = UpstreamServerStats::new("test:80");
 
-        stats.update_response_status(200);
-        stats.update_response_status(404);
-        stats.update_response_status(500);
+        stats.responses.count(200);
+        stats.responses.count(404);
+        stats.responses.count(500);
 
         assert_eq!(stats.responses.status_2xx, 1);
         assert_eq!(stats.responses.status_4xx, 1);
