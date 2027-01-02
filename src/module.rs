@@ -166,9 +166,32 @@ pub static mut ngx_http_vts_module: ngx_module_t = ngx_module_t {
     ctx: &raw const NGX_HTTP_VTS_MODULE_CTX as _,
     commands: unsafe { &raw mut NGX_HTTP_VTS_COMMANDS[0] },
     type_: NGX_HTTP_MODULE,
-    init_process: Some(crate::expire::init_process),
+    init_process: Some(init_process),
     ..ngx_module_t::default()
 };
+
+/// Prepares the zone in a process of a new cycle.
+///
+/// The status codes are left until now because a reload can still fail after
+/// the zones are initialized. nginx then goes on with the old configuration.
+///
+/// # Safety
+///
+/// For nginx to call, as `init_process` of the module.
+unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
+    // SAFETY: nginx passes a valid cycle.
+    let (cycle, zone) = unsafe {
+        let cycle = &*cycle;
+        (cycle, shared_zone_of_cycle(cycle))
+    };
+
+    if let Some(zone) = zone {
+        zone.measure_status_codes(measure_status_codes(cycle));
+        crate::expire::start();
+    }
+
+    Status::NGX_OK.into()
+}
 
 const PROMETHEUS_CONTENT_TYPE: ngx_str_t = ngx_string!("text/plain; version=0.0.4; charset=utf-8");
 
@@ -282,13 +305,10 @@ extern "C" fn vts_zone_directive(
     };
 
     shm_zone.init = Some(vts_init_shm_zone);
-    // For `vts_init_shm_zone`, which compares the status codes this cycle
-    // measures with those the zone's counts were made under.
     let Some(mcf) = Module::main_conf_mut(cf) else {
         return ngx::core::NGX_CONF_ERROR;
     };
-    mcf.shm_zone = Some(NonNull::from(&mut *shm_zone));
-    shm_zone.data = ptr::from_mut(mcf).cast::<c_void>();
+    mcf.shm_zone = Some(NonNull::from(shm_zone));
 
     ngx::core::NGX_CONF_OK
 }
