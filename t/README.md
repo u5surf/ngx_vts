@@ -31,10 +31,11 @@ cpanm --notest Test::Nginx
 | --- | --- | --- |
 | `001.status_prometheus.t` | `022.display_prometheus.t` | `/status` serves Prometheus text; `HELP`/`TYPE` on every family |
 | `023.redirected_upstream.t` | no original | a request that `error_page` or `X-Accel-Redirect` sends on to another upstream is counted against each upstream for the attempts made there, and only once |
+| `025.no_status.t` | no original | a request that ends without a status, which nginx logs as 000, is counted, but as no success. Skipped if the nginx has no HTTP/2. Starts nginx itself, as `016` does |
 | `024.redirected_cache.t` | no original | the same for the cache it used: every redirect, a second cache behind it, and only once |
 | `002.server_zones.t` | `001.display_json.t`, `030.display_html_uri.t` | request, byte and status-class counters per server zone; an unknown `Host` does not create a zone; a scrape of `/status` is not counted |
 | `003.upstream_peers.t` | `024.upstream_check.t`, `027.upstream_zone_peers.t` | per-peer request, byte and status-class counters; every peer of a group gets its own series |
-| `004.histogram_buckets.t` | `023.histogram_buckets.t` | `_bucket{le=…}`, `+Inf`, `_sum`, `_count`, and the `histogram` type declaration; the upstream request histogram includes sending the response, the response histogram does not |
+| `004.histogram_buckets.t` | `023.histogram_buckets.t` | `_bucket{le=…}`, `+Inf`, `_sum`, `_count`, and the `histogram` type declaration; the upstream request histogram includes sending the response, the response histogram does not; the average request time counts the requests that took no time |
 | `005.cache_zones.t` | the cache half of `002.check_json_syntax.t` | MISS then HIT per cache zone, the full set of cache statuses, `max` and `used` size gauges, two zones counted apart, the usage after the cache manager emptied a cache, a cache no request has used |
 | `006.counter_accumulation.t` | the non-dump half of `042.dump.t` | counters keep running totals across requests rather than reporting the last one |
 | `007.shm_usage.t` | `033.shm_free_size.t` | the zone reports its configured size, what the slab has spent and has left (which add up to the zone), and how many entries it holds |
@@ -42,7 +43,7 @@ cpanm --notest Test::Nginx
 | `009.upstream_resolve.t` | `028.upstream_resolve.t` | peers resolved at run time are counted, and a peer replaced by a re-resolve keeps its numbers |
 | `010.upstream_backup_resolve.t` | `040.upstream_backup_resolve.t`, `041.upstream_backup_gone.t` | a backup peer the resolver made is counted against its address, and keeps its numbers when a re-resolve takes it out |
 | `011.long_names.t` | `037.upstream_long_peer_name.t` | a unix socket peer keeps its whole path; a server name that fits is the zone, and one that does not falls back to the default rather than losing the request |
-| `012.upstream_server_up.t` | `024.upstream_check.t` (the `down` half) | a peer is reported down when the configuration says so or when it has reached `max_fails`, up otherwise, and `max_fails 0` does not read as down |
+| `012.upstream_server_up.t` | `024.upstream_check.t` (the `down` half) | a peer is reported down when the configuration says so or when it has reached `max_fails`, up otherwise, and `max_fails 0` does not read as down; the peers are reported before any request, and an address listed twice is up if either is |
 | `013.label_escaping.t` | no original; the original's display escapes nothing either | a `"` in a `server_name` or a unix socket path is escaped in every label that carries it, so one awkward name does not make the whole response unparseable |
 | `014.start_time.t` | no original | `process_start_time_seconds` is reported, unprefixed, as a recent gauge when a zone is configured, and not at all without one |
 | `015.status_codes.t` | no original; the original suite never turns `measure_status_codes` on | listed codes are counted per zone and the rest as `other`; a listed code reads zero before it occurs; `all` prints only codes that occurred; `host="*"` sums the zones; without the directive there is no such family; bad arguments stop nginx from starting |

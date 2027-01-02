@@ -14,7 +14,7 @@
 use Test::Nginx::Socket;
 
 repeat_each(1);
-plan tests => 24;
+plan tests => 28;
 no_shuffle();
 run_tests();
 
@@ -146,3 +146,41 @@ __DATA__
     qr/\Aok\z/,
     qr/nginx_vts_upstream_server_up\{upstream="backend",backend="127\.0\.0\.1:1986"\} 0/,
 ]
+
+
+
+=== TEST 6: the peers are reported before any upstream was used
+# Whoever watches for a 0 has to see it from the start.
+--- http_config
+    vts_zone main 1m;
+    upstream backend {
+        server 127.0.0.1:1985;
+        server 127.0.0.1:1986 down;
+    }
+--- config
+    location /up     { proxy_pass http://backend/; }
+    location /status { vts_status; }
+--- request
+GET /status
+--- response_body_like eval
+qr/\A(?!.*nginx_vts_upstream_requests_total)(?=.*nginx_vts_upstream_server_up\{upstream="backend",backend="127\.0\.0\.1:1985"\} 1\n).*nginx_vts_upstream_server_up\{upstream="backend",backend="127\.0\.0\.1:1986"\} 0\n/s
+
+
+
+=== TEST 7: an address listed twice is up if one of the two is
+--- http_config
+    vts_zone main 1m;
+    upstream first {
+        server 127.0.0.1:1985;
+        server 127.0.0.1:1985 down;
+    }
+    upstream second {
+        server 127.0.0.1:1985 down;
+        server 127.0.0.1:1985;
+    }
+--- config
+    location /status { vts_status; }
+--- request
+GET /status
+--- response_body_like eval
+qr/\A(?=.*nginx_vts_upstream_server_up\{upstream="first",backend="127\.0\.0\.1:1985"\} 1\n).*nginx_vts_upstream_server_up\{upstream="second",backend="127\.0\.0\.1:1985"\} 1\n/s
