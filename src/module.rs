@@ -261,12 +261,24 @@ extern "C" fn vts_zone_directive(
     // SAFETY: configuration handlers always receive a valid `cf`.
     let cf = unsafe { cf.as_mut().unwrap() };
 
+    let Some(mcf) = Module::main_conf_mut(cf) else {
+        return ngx::core::NGX_CONF_ERROR;
+    };
+    if mcf.shm_zone.is_some() {
+        return c"is duplicate".as_ptr().cast_mut();
+    }
+
     // SAFETY: NGX_CONF_TAKE2 guarantees three elements, allocated from the
     // configuration pool.
     debug_assert!(!cf.args.is_null() && unsafe { (*cf.args).nelts >= 3 });
     let args = unsafe { (*cf.args).as_slice_mut() };
 
-    let mut name = args[1];
+    let mut name: ngx_str_t = args[1];
+    if name.is_empty() {
+        ngx_conf_log_error!(NGX_LOG_EMERG, cf, "invalid zone name \"{}\"", name);
+        return ngx::core::NGX_CONF_ERROR;
+    }
+
     let size = unsafe { ngx_parse_size(&raw mut args[2]) };
 
     if size == -1 {
@@ -305,9 +317,6 @@ extern "C" fn vts_zone_directive(
     };
 
     shm_zone.init = Some(vts_init_shm_zone);
-    let Some(mcf) = Module::main_conf_mut(cf) else {
-        return ngx::core::NGX_CONF_ERROR;
-    };
     mcf.shm_zone = Some(NonNull::from(shm_zone));
 
     ngx::core::NGX_CONF_OK
