@@ -1,4 +1,4 @@
-//! Removes the counters of upstream peers that are gone for good.
+//! Removes the counters of upstream peers and servers that are gone for good.
 //!
 //! With `resolve` the addresses of a group change, and each one that was used
 //! has an entry in the zone. Where every deployment brings new addresses, as in
@@ -7,6 +7,8 @@
 //! An address can also come back: the resolver may leave it out of one answer,
 //! or its server may fail a health check for a while. So an entry stays until
 //! its peer has been out of the group, and unused, for [`KEEP`].
+//!
+//! The same goes for a server that a reload takes out of the configuration.
 
 use core::time::Duration;
 
@@ -14,12 +16,12 @@ use ngx::async_::{sleep, spawn};
 use ngx::core::{ngx_process, NgxProcess};
 use ngx::ffi::{ngx_cycle, ngx_exiting, ngx_msec_t};
 
-/// How often the peers are compared with the entries.
+/// How often the peers and servers are compared with the entries.
 const INTERVAL: Duration = Duration::from_secs(60);
 
-/// How long an entry outlives its peer. Long enough for a scraper that is
-/// restarted to read the last values, and for a peer that is only away for a
-/// moment. Short enough that a zone holds the peers of the last hour only.
+/// How long an entry outlives its peer or server. Long enough for a scraper that
+/// is restarted to read the last values, and for a peer that is only away for a
+/// moment. Short enough that a zone holds those of the last hour only.
 const KEEP: Duration = Duration::from_secs(60 * 60);
 
 /// Starts the task in one worker, for `init_process` of the module, which
@@ -61,6 +63,8 @@ fn expire() {
         // This takes the locks of the groups. They are released again before
         // that of `zone` is taken.
         let peers = crate::peers::collect(cycle);
-        zone.expire_upstreams(&peers, KEEP.as_millis() as ngx_msec_t);
+        let keep_ms = KEEP.as_millis() as ngx_msec_t;
+        zone.expire_upstreams(&peers, keep_ms);
+        zone.expire_servers(&crate::log_handler::server_zones(cycle), keep_ms);
     }
 }

@@ -56,6 +56,7 @@ cpanm --notest Test::Nginx
 | `022.upstream_stats.t` | no original | `vts_upstream_stats off` logs a warning and peers are counted all the same; `on` is silent; any other value stops nginx from starting |
 | `026.clock_set_back.t` | no original | a request during which the clock is set back takes no time, as in `$request_time` of nginx. Preloads `clock_offset.c`, as `020` does |
 | `027.zone_directive.t` | no original | a second `vts_zone`, or one without a name, is refused |
+| `028.server_expiry.t` | no original | a server that a reload takes out of the configuration loses its counters after a while, and the memory comes back; what it counted stays in the sum of all servers. An idle server of the configuration keeps its counters, and so does one that comes back soon. Preloads `clock_offset.c`, as `020` does |
 
 ## What is not ported, and why
 

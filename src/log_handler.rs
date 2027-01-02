@@ -9,11 +9,13 @@
 //! exist in the unit-test binary.  The arithmetic and recording
 //! helpers it calls live in `lib.rs` and are covered there.
 
+use std::collections::HashSet;
+
 use ngx::core::Status;
 use ngx::ffi::*;
 use ngx::http::{
-    add_phase_handler, HttpModule, HttpModuleServerConf, HttpPhase, HttpRequestHandler,
-    NgxHttpCoreModule, Request,
+    add_phase_handler, HttpModule, HttpModuleMainConf, HttpModuleServerConf, HttpPhase,
+    HttpRequestHandler, NgxHttpCoreModule, Request,
 };
 
 use crate::attempts::Earlier;
@@ -155,6 +157,24 @@ impl HttpRequestHandler for VtsLogHandler {
     }
 }
 
+/// The zone that the requests to a server are counted under.
+fn server_zone_name(cscf: &ngx_http_core_srv_conf_t) -> &str {
+    as_key(cscf.server_name.as_bytes()).unwrap_or(DEFAULT_SERVER_ZONE)
+}
+
+/// The zones of all servers in the configuration of `cycle`.
+pub(crate) fn server_zones(cycle: &ngx_cycle_t) -> HashSet<&str> {
+    let Some(cmcf) = NgxHttpCoreModule::main_conf(cycle) else {
+        return HashSet::new();
+    };
+
+    // SAFETY: `servers` is an array of valid `ngx_http_core_srv_conf_t *`, built
+    // during configuration and not written again.
+    let servers: &[&ngx_http_core_srv_conf_t] = unsafe { cmcf.servers.as_slice() };
+
+    servers.iter().map(|cscf| server_zone_name(cscf)).collect()
+}
+
 /// Server-zone update, performed for every main request.
 fn record_server_zone(zone: Option<SharedZone<'_>>, r: &ngx_http_request_t, request_time_ms: u64) {
     // Key on the matched server block's first `server_name` rather
@@ -166,9 +186,8 @@ fn record_server_zone(zone: Option<SharedZone<'_>>, r: &ngx_http_request_t, requ
     // A name too long to be a key falls back to the default zone
     // instead of being dropped: a counter that reads high is easier to
     // notice than one that silently stops. See `t/011.long_names.t`.
-    let server_zone = NgxHttpCoreModule::server_conf(r)
-        .and_then(|cscf| as_key(cscf.server_name.as_bytes()))
-        .unwrap_or(DEFAULT_SERVER_ZONE);
+    let server_zone =
+        NgxHttpCoreModule::server_conf(r).map_or(DEFAULT_SERVER_ZONE, server_zone_name);
 
     // 0 if the request ended before it had one, as when an HTTP/2 client
     // leaves halfway through its headers. nginx logs that as 000. It counts

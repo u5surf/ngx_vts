@@ -11,6 +11,14 @@ use std::collections::BTreeMap;
 use crate::status_codes::StatusCodeSlot;
 use crate::upstream_stats::RESPONSE_TIME_BUCKET_COUNT;
 
+/// The `host` the original module gives the row that sums every server zone
+/// (`vhost_traffic_status_display_sum_key`'s default).
+///
+/// nginx refuses it as a `server_name`, so no zone has it. In the stats of the
+/// server zones it stands for those that were removed: they are in the sum, and
+/// have no row of their own.
+pub const SUM_KEY: &str = "*";
+
 /// Per-status-class response counters.
 #[derive(Debug, Clone, Default)]
 pub struct VtsResponseStats {
