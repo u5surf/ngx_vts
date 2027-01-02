@@ -646,8 +646,8 @@ mod integration_tests {
         assert!(s.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 470"));
         assert!(s.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"4xx\"} 20"));
         assert!(s.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"5xx\"} 10"));
-        assert!(s.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 375000"));
-        assert!(s.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 750000"));
+        assert!(s.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 375000"));
+        assert!(s.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 750000"));
         // server_up is deliberately not asserted here. It is derived from a
         // walk of the upstream group rather than from these counters, and this
         // test has no group to walk; t/012.upstream_server_up.t covers it
@@ -680,13 +680,13 @@ mod integration_tests {
         update_upstream_zone_stats("backend", "127.0.0.1:8080", 85, 42, 1024, 512, 200);
         let after_one = status_content();
         assert!(after_one.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 1"));
-        assert!(after_one.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 512"));
+        assert!(after_one.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 512"));
 
         update_upstream_zone_stats("backend", "127.0.0.1:8080", 92, 48, 1536, 768, 200);
         let after_two = status_content();
         assert!(after_two.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 2"));
-        assert!(after_two.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 1280"));
-        assert!(after_two.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 2560"));
+        assert!(after_two.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 1280"));
+        assert!(after_two.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 2560"));
         assert!(after_two.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 2"));
     }
 
@@ -701,8 +701,8 @@ mod integration_tests {
 
         let content = status_content();
         assert!(content.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 1"));
-        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 1024"));
-        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 2048"));
+        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 1024"));
+        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 2048"));
     }
 
     #[test]
@@ -802,8 +802,8 @@ mod integration_tests {
         // Step 2: counters reflect the request.
         let content = status_content();
         assert!(content.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 1"));
-        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 615"));
-        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 1370"));
+        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 615"));
+        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 1370"));
         assert!(content.contains("nginx_vts_upstream_request_seconds{upstream=\"backend\",backend=\"127.0.0.1:8080\"} 0.094"));
         assert!(content.contains("nginx_vts_upstream_response_seconds{upstream=\"backend\",backend=\"127.0.0.1:8080\"} 0.030"));
     }
@@ -835,9 +835,9 @@ mod integration_tests {
         }
 
         let content = status_content();
-        // 512 + 1024 + 768 = 2304 in / 1024 + 2048 + 1536 = 4608 out.
-        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 2304"));
-        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 4608"));
+        // 1024 + 2048 + 1536 = 4608 in / 512 + 1024 + 768 = 2304 out.
+        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"out\"} 2304"));
+        assert!(content.contains("nginx_vts_upstream_bytes_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",direction=\"in\"} 4608"));
         // 2 × 2xx + 1 × 4xx.
         assert!(content.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"2xx\"} 2"));
         assert!(content.contains("nginx_vts_upstream_requests_total{upstream=\"backend\",backend=\"127.0.0.1:8080\",code=\"4xx\"} 1"));

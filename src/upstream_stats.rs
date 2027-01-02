@@ -43,10 +43,10 @@ pub struct UpstreamServerStats {
     pub request_counter: u64,
 
     /// Total bytes received from this server
-    pub in_bytes: u64,
+    pub bytes_received: u64,
 
     /// Total bytes sent to this server
-    pub out_bytes: u64,
+    pub bytes_sent: u64,
 
     /// Response status code statistics
     pub responses: VtsResponseStats,
@@ -99,8 +99,8 @@ impl UpstreamServerStats {
         Self {
             server: server.to_string(),
             request_counter: 0,
-            in_bytes: 0,
-            out_bytes: 0,
+            bytes_received: 0,
+            bytes_sent: 0,
             responses: VtsResponseStats::default(),
             request_time_total_ms: 0,
             request_time_counter: 0,
@@ -165,12 +165,12 @@ impl UpstreamZone {
         self.servers.values().map(|s| s.request_counter).sum()
     }
 
-    /// Get total bytes transferred (in + out) for all servers
+    /// Get total bytes received from and sent to all servers
     #[cfg(test)]
     pub fn total_bytes(&self) -> (u64, u64) {
-        let total_in = self.servers.values().map(|s| s.in_bytes).sum();
-        let total_out = self.servers.values().map(|s| s.out_bytes).sum();
-        (total_in, total_out)
+        let received = self.servers.values().map(|s| s.bytes_received).sum();
+        let sent = self.servers.values().map(|s| s.bytes_sent).sum();
+        (received, sent)
     }
 }
 
@@ -192,8 +192,8 @@ mod tests {
         let stats = UpstreamServerStats::new("192.168.1.1:80");
         assert_eq!(stats.server, "192.168.1.1:80");
         assert_eq!(stats.request_counter, 0);
-        assert_eq!(stats.in_bytes, 0);
-        assert_eq!(stats.out_bytes, 0);
+        assert_eq!(stats.bytes_received, 0);
+        assert_eq!(stats.bytes_sent, 0);
     }
 
     #[test]
@@ -240,13 +240,13 @@ mod tests {
 
         let server1 = zone.server_entry("10.0.0.1:80");
         server1.request_counter = 100;
-        server1.in_bytes = 1000;
-        server1.out_bytes = 500;
+        server1.bytes_received = 1000;
+        server1.bytes_sent = 500;
 
         let server2 = zone.server_entry("10.0.0.2:80");
         server2.request_counter = 200;
-        server2.in_bytes = 2000;
-        server2.out_bytes = 1000;
+        server2.bytes_received = 2000;
+        server2.bytes_sent = 1000;
 
         assert_eq!(zone.total_requests(), 300);
         assert_eq!(zone.total_bytes(), (3000, 1500));

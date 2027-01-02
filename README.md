@@ -309,6 +309,9 @@ zone. What still differs:
   started from zero, which a reload does not change. The
   `*_request_seconds` and `*_response_seconds` averages are cumulative
   (`sum / count`), not the original's moving average.
+  `nginx_vts_upstream_bytes_total` is what nginx sent to the peer
+  (`in`) and received from it (`out`), where the original repeats the
+  bytes of the client.
 - **Histograms** — `nginx_vts_server_request_duration_seconds`,
   `nginx_vts_upstream_request_duration_seconds` and
   `nginx_vts_upstream_response_duration_seconds` are always emitted,
