@@ -49,8 +49,7 @@ use crate::stats::{VtsRequestTimes, VtsResponseStats, VtsServerStats};
 use crate::status_codes::MeasureStatusCodes;
 use crate::status_codes::StatusCodeSlot;
 use crate::upstream_stats::{
-    UpstreamServerStats, UpstreamZone, VtsResponseStats as UpstreamResp,
-    RESPONSE_TIME_BUCKET_BOUNDS_MS, RESPONSE_TIME_BUCKET_COUNT,
+    count_in_buckets, UpstreamServerStats, UpstreamZone, RESPONSE_TIME_BUCKET_COUNT,
 };
 
 /// Sanity upper bound on the byte length of a single key.  The matched
@@ -60,7 +59,7 @@ use crate::upstream_stats::{
 #[cfg_attr(test, allow(dead_code))]
 pub const VTS_MAX_KEY_BYTES: usize = 256;
 
-/// Sentinel placed in `request_time_min` for an entry that has never
+/// Sentinel placed in `request_time_min_ms` for an entry that has never
 /// recorded a request.  Any real measurement compares less than this.
 const TIME_MIN_UNSET: u64 = u64::MAX;
 
@@ -75,9 +74,9 @@ pub struct ServerCounters {
     pub status_3xx: u64,
     pub status_4xx: u64,
     pub status_5xx: u64,
-    pub request_time_total: u64,
-    pub request_time_max: u64,
-    pub request_time_min: u64,
+    pub request_time_total_ms: u64,
+    pub request_time_max_ms: u64,
+    pub request_time_min_ms: u64,
     /// Cumulative counts of request-time samples whose value in
     /// milliseconds is `<= RESPONSE_TIME_BUCKET_BOUNDS_MS[i]`.  Reuses
     /// the same bucket bounds as the upstream histogram so both
@@ -97,9 +96,9 @@ impl ServerCounters {
             status_3xx: 0,
             status_4xx: 0,
             status_5xx: 0,
-            request_time_total: 0,
-            request_time_max: 0,
-            request_time_min: TIME_MIN_UNSET,
+            request_time_total_ms: 0,
+            request_time_max_ms: 0,
+            request_time_min_ms: TIME_MIN_UNSET,
             request_buckets: [0; RESPONSE_TIME_BUCKET_COUNT],
         }
     }
@@ -107,16 +106,16 @@ impl ServerCounters {
     /// Convert into the output-side struct that the Prometheus formatter
     /// consumes.
     pub(crate) fn into_stats(self) -> VtsServerStats {
-        let total = self.request_time_total as f64 / 1000.0;
-        let avg = if self.requests > 0 {
-            total / self.requests as f64
+        let total_sec = self.request_time_total_ms as f64 / 1000.0;
+        let avg_sec = if self.requests > 0 {
+            total_sec / self.requests as f64
         } else {
             0.0
         };
-        let min = if self.request_time_min == TIME_MIN_UNSET {
+        let min_sec = if self.request_time_min_ms == TIME_MIN_UNSET {
             0.0
         } else {
-            self.request_time_min as f64 / 1000.0
+            self.request_time_min_ms as f64 / 1000.0
         };
         VtsServerStats {
             requests: self.requests,
@@ -130,35 +129,33 @@ impl ServerCounters {
                 status_5xx: self.status_5xx,
             },
             request_times: VtsRequestTimes {
-                total,
-                min,
-                max: self.request_time_max as f64 / 1000.0,
-                avg,
+                total_sec,
+                min_sec,
+                max_sec: self.request_time_max_ms as f64 / 1000.0,
+                avg_sec,
             },
             request_buckets: self.request_buckets,
             status_codes: Default::default(),
         }
     }
 
-    pub(crate) fn update(&mut self, status: u16, bytes_in: u64, bytes_out: u64, request_time: u64) {
+    pub(crate) fn update(
+        &mut self,
+        status: u16,
+        bytes_in: u64,
+        bytes_out: u64,
+        request_time_ms: u64,
+    ) {
         self.requests += 1;
         self.bytes_in += bytes_in;
         self.bytes_out += bytes_out;
-        self.request_time_total += request_time;
-        if request_time > self.request_time_max {
-            self.request_time_max = request_time;
-        }
-        if request_time < self.request_time_min {
-            self.request_time_min = request_time;
-        }
+        self.request_time_total_ms += request_time_ms;
+        self.request_time_max_ms = self.request_time_max_ms.max(request_time_ms);
+        self.request_time_min_ms = self.request_time_min_ms.min(request_time_ms);
         // Histogram: every sample lands somewhere (sub-ms requests
         // count in `le=0.005` and above).  `_count` is `requests` and
-        // `_sum` is `request_time_total / 1000`.
-        for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
-            if request_time <= bound {
-                self.request_buckets[i] += 1;
-            }
-        }
+        // `_sum` is `request_time_total_ms / 1000`.
+        count_in_buckets(&mut self.request_buckets, request_time_ms);
         match status {
             100..=199 => self.status_1xx += 1,
             200..=299 => self.status_2xx += 1,
@@ -182,9 +179,9 @@ pub struct UpstreamCounters {
     pub status_3xx: u64,
     pub status_4xx: u64,
     pub status_5xx: u64,
-    pub request_time_total: u64,
+    pub request_time_total_ms: u64,
     pub request_time_counter: u64,
-    pub response_time_total: u64,
+    pub response_time_total_ms: u64,
     pub response_time_counter: u64,
     /// See [`UpstreamServerStats::response_buckets`].
     pub response_buckets: [u64; RESPONSE_TIME_BUCKET_COUNT],
@@ -192,7 +189,7 @@ pub struct UpstreamCounters {
     pub request_buckets: [u64; RESPONSE_TIME_BUCKET_COUNT],
     /// When the peer was last used or seen in its group, as
     /// `ngx_current_msec`.  See [`SharedZone::expire_upstreams`].
-    pub last_seen: ngx_msec_t,
+    pub last_seen_ms: ngx_msec_t,
 }
 
 impl UpstreamCounters {
@@ -206,21 +203,21 @@ impl UpstreamCounters {
             status_3xx: 0,
             status_4xx: 0,
             status_5xx: 0,
-            request_time_total: 0,
+            request_time_total_ms: 0,
             request_time_counter: 0,
-            response_time_total: 0,
+            response_time_total_ms: 0,
             response_time_counter: 0,
             response_buckets: [0; RESPONSE_TIME_BUCKET_COUNT],
             request_buckets: [0; RESPONSE_TIME_BUCKET_COUNT],
-            last_seen: 0,
+            last_seen_ms: 0,
         }
     }
 
-    /// Whether the peer has been gone for `keep`.  Another worker's clock can
-    /// be slightly ahead of `now`, which counts as no time at all.
-    fn expired(&self, now: ngx_msec_t, keep: ngx_msec_t) -> bool {
-        let idle = now.wrapping_sub(self.last_seen) as ngx_msec_int_t;
-        idle >= 0 && idle as ngx_msec_t >= keep
+    /// Whether the peer has been gone for `keep_ms`.  Another worker's clock can
+    /// be slightly ahead of `now_ms`, which counts as no time at all.
+    fn is_expired(&self, now_ms: ngx_msec_t, keep_ms: ngx_msec_t) -> bool {
+        let idle_ms = now_ms.wrapping_sub(self.last_seen_ms) as ngx_msec_int_t;
+        idle_ms >= 0 && idle_ms as ngx_msec_t >= keep_ms
     }
 
     /// Populate the output-side `UpstreamServerStats` consumed by the
@@ -230,16 +227,16 @@ impl UpstreamCounters {
         stats.request_counter = self.request_counter;
         stats.in_bytes = self.in_bytes;
         stats.out_bytes = self.out_bytes;
-        stats.responses = UpstreamResp {
+        stats.responses = VtsResponseStats {
             status_1xx: self.status_1xx,
             status_2xx: self.status_2xx,
             status_3xx: self.status_3xx,
             status_4xx: self.status_4xx,
             status_5xx: self.status_5xx,
         };
-        stats.request_time_total = self.request_time_total;
+        stats.request_time_total_ms = self.request_time_total_ms;
         stats.request_time_counter = self.request_time_counter;
-        stats.response_time_total = self.response_time_total;
+        stats.response_time_total_ms = self.response_time_total_ms;
         stats.response_time_counter = self.response_time_counter;
         stats.response_buckets = self.response_buckets;
         stats.request_buckets = self.request_buckets;
@@ -248,8 +245,8 @@ impl UpstreamCounters {
 
     fn update(
         &mut self,
-        request_time: u64,
-        upstream_response_time: u64,
+        request_time_ms: u64,
+        upstream_response_time_ms: u64,
         bytes_sent: u64,
         bytes_received: u64,
         status: u16,
@@ -259,20 +256,12 @@ impl UpstreamCounters {
         self.out_bytes += bytes_sent;
         // A time of 0 is a request that took less than a millisecond, not a
         // missing measurement, here and for the response below.
-        self.request_time_total += request_time;
+        self.request_time_total_ms += request_time_ms;
         self.request_time_counter += 1;
-        for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
-            if request_time <= bound {
-                self.request_buckets[i] += 1;
-            }
-        }
-        self.response_time_total += upstream_response_time;
+        count_in_buckets(&mut self.request_buckets, request_time_ms);
+        self.response_time_total_ms += upstream_response_time_ms;
         self.response_time_counter += 1;
-        for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
-            if upstream_response_time <= bound {
-                self.response_buckets[i] += 1;
-            }
-        }
+        count_in_buckets(&mut self.response_buckets, upstream_response_time_ms);
         match status {
             100..=199 => self.status_1xx += 1,
             200..=299 => self.status_2xx += 1,
@@ -350,19 +339,15 @@ impl CacheCounters {
     }
 }
 
-/// Format the upstream map key as `"upstream\0server"`.  Keys come from
-/// nginx configuration and never contain a NUL byte, so the separator is
+/// Joins two names to one key, as in `"upstream\0server"`.  Names from the
+/// nginx configuration never contain a NUL byte, so the separator is
 /// unambiguous.
-fn upstream_key_bytes(upstream: &str, server: &str) -> Vec<u8> {
-    let mut v = Vec::with_capacity(upstream.len() + 1 + server.len());
-    v.extend_from_slice(upstream.as_bytes());
-    v.push(0);
-    v.extend_from_slice(server.as_bytes());
-    v
+fn join_key(first: &str, second: &str) -> Vec<u8> {
+    [first.as_bytes(), second.as_bytes()].join(&0)
 }
 
-/// Inverse of `upstream_key_bytes`: split on the first NUL byte.
-fn split_upstream_key(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+/// Inverse of `join_key`: split on the first NUL byte.
+fn split_key(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     let nul = bytes.iter().position(|&b| b == 0)?;
     Some((&bytes[..nul], &bytes[nul + 1..]))
 }
@@ -450,7 +435,7 @@ pub struct VtsShared {
     /// When the counters started from zero, in seconds since the epoch.
     /// Set once when the zone is built, so it survives a reload that
     /// reuses the zone and moves forward whenever the counters reset.
-    start_time: u64,
+    start_time_sec: u64,
 }
 
 /// The maps of a zone, locked until this is dropped.
@@ -609,7 +594,7 @@ impl<'r> SharedZone<'r> {
 
     /// Empties the status code counters unless they were counted under
     /// `measure`: they are classified by the codes it measures.
-    pub fn measure_status_codes(self, measure: &MeasureStatusCodes) {
+    pub fn clear_outdated_status_codes(self, measure: &MeasureStatusCodes) {
         let config = measure.fingerprint();
         let mut maps = self.lock();
         if maps.status_codes_config != config {
@@ -619,8 +604,8 @@ impl<'r> SharedZone<'r> {
     }
 
     /// When the zone's counters started from zero.
-    pub fn start_time(self) -> u64 {
-        self.shared.start_time
+    pub fn start_time_sec(self) -> u64 {
+        self.shared.start_time_sec
     }
 
     /// Record one server-zone request, and with `slot` its status code as
@@ -636,7 +621,7 @@ impl<'r> SharedZone<'r> {
         status: u16,
         bytes_in: u64,
         bytes_out: u64,
-        request_time: u64,
+        request_time_ms: u64,
         slot: Option<StatusCodeSlot>,
     ) {
         if name.is_empty() || name.len() > VTS_MAX_KEY_BYTES {
@@ -644,15 +629,15 @@ impl<'r> SharedZone<'r> {
         }
 
         // Made before the lock is taken, to hold it for less long.
-        let code_key = slot.map(|slot| upstream_key_bytes(name, &slot.label()));
+        let code_key = slot.map(|slot| join_key(name, &slot.label()));
 
         let mut maps = self.lock();
 
         if let Some(entry) = maps.servers.get_mut(name.as_bytes()) {
-            entry.update(status, bytes_in, bytes_out, request_time);
+            entry.update(status, bytes_in, bytes_out, request_time_ms);
         } else {
             let mut counters = ServerCounters::new();
-            counters.update(status, bytes_in, bytes_out, request_time);
+            counters.update(status, bytes_in, bytes_out, request_time_ms);
             if !insert(&mut maps.servers, name.as_bytes(), counters) {
                 return self.log_full(maps);
             }
@@ -674,8 +659,8 @@ impl<'r> SharedZone<'r> {
         self,
         upstream: &str,
         server: &str,
-        request_time: u64,
-        upstream_response_time: u64,
+        request_time_ms: u64,
+        upstream_response_time_ms: u64,
         bytes_sent: u64,
         bytes_received: u64,
         status: u16,
@@ -688,16 +673,16 @@ impl<'r> SharedZone<'r> {
             return;
         }
 
-        let composite = upstream_key_bytes(upstream, server);
+        let key = join_key(upstream, server);
         // SAFETY: only this process writes it, between events.
-        let now = unsafe { ngx_current_msec };
+        let now_ms = unsafe { ngx_current_msec };
         let mut maps = self.lock();
 
-        if let Some(entry) = maps.upstreams.get_mut(composite.as_slice()) {
-            entry.last_seen = now;
+        if let Some(entry) = maps.upstreams.get_mut(key.as_slice()) {
+            entry.last_seen_ms = now_ms;
             entry.update(
-                request_time,
-                upstream_response_time,
+                request_time_ms,
+                upstream_response_time_ms,
                 bytes_sent,
                 bytes_received,
                 status,
@@ -706,37 +691,41 @@ impl<'r> SharedZone<'r> {
         }
 
         let mut counters = UpstreamCounters::new();
-        counters.last_seen = now;
+        counters.last_seen_ms = now_ms;
         counters.update(
-            request_time,
-            upstream_response_time,
+            request_time_ms,
+            upstream_response_time_ms,
             bytes_sent,
             bytes_received,
             status,
         );
-        if !insert(&mut maps.upstreams, &composite, counters) {
+        if !insert(&mut maps.upstreams, &key, counters) {
             self.log_full(maps);
         }
     }
 
     /// Removes the counters of the peers that are not in `peers`, the peers of
-    /// all groups, and have neither been there nor been used for `keep`.
-    pub fn expire_upstreams(self, peers: &HashMap<(String, String), PeerState>, keep: ngx_msec_t) {
+    /// all groups, and have neither been there nor been used for `keep_ms`.
+    pub fn expire_upstreams(
+        self,
+        peers: &HashMap<(String, String), PeerState>,
+        keep_ms: ngx_msec_t,
+    ) {
         // Made before the lock is taken, to hold it for less long.
         let present: HashSet<Vec<u8>> = peers
             .keys()
-            .map(|(upstream, server)| upstream_key_bytes(upstream, server))
+            .map(|(upstream, server)| join_key(upstream, server))
             .collect();
         // SAFETY: only this process writes it, between events.
-        let now = unsafe { ngx_current_msec };
+        let now_ms = unsafe { ngx_current_msec };
 
         let mut maps = self.lock();
         let mut expired = Vec::new();
 
         for (key, entry) in maps.upstreams.iter_mut() {
             if present.contains(key.as_bytes()) {
-                entry.last_seen = now;
-            } else if entry.expired(now, keep) {
+                entry.last_seen_ms = now_ms;
+            } else if entry.is_expired(now_ms, keep_ms) {
                 expired.push(key.as_bytes().to_vec());
             }
         }
@@ -806,7 +795,7 @@ impl SharedZone<'_> {
         match self.0 {}
     }
 
-    pub fn start_time(self) -> u64 {
+    pub fn start_time_sec(self) -> u64 {
         match self.0 {}
     }
 
@@ -861,7 +850,7 @@ where
     I: IntoIterator<Item = (&'a [u8], u64)>,
 {
     for (key_bytes, count) in entries {
-        let Some((server_bytes, label_bytes)) = split_upstream_key(key_bytes) else {
+        let Some((server_bytes, label_bytes)) = split_key(key_bytes) else {
             continue;
         };
         let (Ok(server), Ok(label)) = (
@@ -880,14 +869,14 @@ where
 }
 
 /// Build the Prometheus-side upstream map from any iterator of
-/// `(composite_key_bytes, counters)` pairs.  See [`build_server_snapshot`].
+/// `(key_bytes, counters)` pairs.  See [`build_server_snapshot`].
 fn build_upstream_snapshot<'a, I>(entries: I) -> HashMap<String, UpstreamZone>
 where
     I: IntoIterator<Item = (&'a [u8], &'a UpstreamCounters)>,
 {
     let mut out: HashMap<String, UpstreamZone> = HashMap::new();
     for (key_bytes, counters) in entries {
-        let Some((upstream_bytes, server_bytes)) = split_upstream_key(key_bytes) else {
+        let Some((upstream_bytes, server_bytes)) = split_key(key_bytes) else {
             continue;
         };
         let Ok(upstream) = std::str::from_utf8(upstream_bytes) else {
@@ -937,7 +926,7 @@ fn new_shared(pool: &SlabPool) -> Result<NonNull<VtsShared>, AllocError> {
     };
     let shared = VtsShared {
         maps: UnsafeCell::new(maps),
-        start_time: ngx_time() as u64,
+        start_time_sec: ngx_time() as u64,
     };
     allocate(shared, &held)
 }
@@ -967,9 +956,8 @@ pub unsafe extern "C" fn vts_init_shm_zone(
     }
     let shm_zone_ref = &mut *shm_zone;
 
-    let mut alloc = match SlabPool::from_shm_zone(shm_zone_ref) {
-        Some(a) => a,
-        None => return NGX_ERROR,
+    let Some(mut alloc) = SlabPool::from_shm_zone(shm_zone_ref) else {
+        return NGX_ERROR;
     };
 
     // The slab pool's `data` field lives in the shared memory itself, so
@@ -994,13 +982,12 @@ pub unsafe extern "C" fn vts_init_shm_zone(
 
     // First time: create empty maps inside the slab pool and store them
     // inside a `VtsShared` allocated from the same pool.
-    let shared_ptr = match new_shared(&alloc) {
-        Ok(p) => p.as_ptr(),
-        Err(AllocError) => return NGX_ERROR,
+    let Ok(shared) = new_shared(&alloc) else {
+        return NGX_ERROR;
     };
 
-    shm_zone_ref.data = shared_ptr as *mut c_void;
-    alloc.as_mut().data = shared_ptr as *mut c_void;
+    shm_zone_ref.data = shared.as_ptr().cast();
+    alloc.as_mut().data = shared.as_ptr().cast();
 
     NGX_OK
 }
@@ -1038,9 +1025,9 @@ mod tests {
         assert_eq!(c.bytes_out, 3080);
         assert_eq!(c.status_2xx, 2);
         assert_eq!(c.status_4xx, 1);
-        assert_eq!(c.request_time_max, 70);
-        assert_eq!(c.request_time_min, 10);
-        assert_eq!(c.request_time_total, 130);
+        assert_eq!(c.request_time_max_ms, 70);
+        assert_eq!(c.request_time_min_ms, 10);
+        assert_eq!(c.request_time_total_ms, 130);
     }
 
     #[test]
@@ -1064,8 +1051,8 @@ mod tests {
         let stats = c.into_stats();
         assert_eq!(stats.requests, 0);
         // Unset sentinel must surface as 0.0, not the f64 of u64::MAX.
-        assert_eq!(stats.request_times.min, 0.0);
-        assert_eq!(stats.request_times.avg, 0.0);
+        assert_eq!(stats.request_times.min_sec, 0.0);
+        assert_eq!(stats.request_times.avg_sec, 0.0);
     }
 
     #[test]
@@ -1096,15 +1083,15 @@ mod tests {
     #[test]
     fn upstream_counters_expire_after_the_peer_was_last_seen() {
         let mut c = UpstreamCounters::new();
-        c.last_seen = 1_000;
-        assert!(!c.expired(5_999, 5_000));
-        assert!(c.expired(6_000, 5_000));
+        c.last_seen_ms = 1_000;
+        assert!(!c.is_expired(5_999, 5_000));
+        assert!(c.is_expired(6_000, 5_000));
         // Seen by a worker whose clock is ahead.
-        assert!(!c.expired(999, 5_000));
+        assert!(!c.is_expired(999, 5_000));
         // `ngx_current_msec` wraps around.
-        c.last_seen = ngx_msec_t::MAX - 99;
-        assert!(!c.expired(4_899, 5_000));
-        assert!(c.expired(4_900, 5_000));
+        c.last_seen_ms = ngx_msec_t::MAX - 99;
+        assert!(!c.is_expired(4_899, 5_000));
+        assert!(c.is_expired(4_900, 5_000));
     }
 
     #[test]
@@ -1119,9 +1106,9 @@ mod tests {
         assert_eq!(c.out_bytes, 3700);
         assert_eq!(c.status_2xx, 2);
         assert_eq!(c.status_4xx, 1);
-        assert_eq!(c.request_time_total, 370);
+        assert_eq!(c.request_time_total_ms, 370);
         assert_eq!(c.request_time_counter, 3);
-        assert_eq!(c.response_time_total, 180);
+        assert_eq!(c.response_time_total_ms, 180);
         assert_eq!(c.response_time_counter, 3);
     }
 
@@ -1134,11 +1121,11 @@ mod tests {
 
         assert_eq!(c.request_counter, 3);
         assert_eq!(c.request_time_counter, 3);
-        assert_eq!(c.request_time_total, 50);
+        assert_eq!(c.request_time_total_ms, 50);
         // response_time counts every sample including 0 (sub-ms is a
         // real measurement on fast upstreams).
         assert_eq!(c.response_time_counter, 3);
-        assert_eq!(c.response_time_total, 30);
+        assert_eq!(c.response_time_total_ms, 30);
         // The two 0ms samples land in every bucket starting at le=5,
         // the 30ms sample lands in le=50 and above.
         assert_eq!(c.response_buckets[0], 2); // le=5    → two 0ms
@@ -1197,8 +1184,8 @@ mod tests {
 
     #[test]
     fn upstream_key_round_trip() {
-        let composite = upstream_key_bytes("backend", "10.0.0.1:80");
-        let (u, s) = split_upstream_key(&composite).unwrap();
+        let key = join_key("backend", "10.0.0.1:80");
+        let (u, s) = split_key(&key).unwrap();
         assert_eq!(u, b"backend");
         assert_eq!(s, b"10.0.0.1:80");
     }
@@ -1206,7 +1193,7 @@ mod tests {
     #[test]
     fn split_upstream_key_rejects_missing_separator() {
         // No NUL byte — caller should reject.
-        assert!(split_upstream_key(b"no-nul-here").is_none());
+        assert!(split_key(b"no-nul-here").is_none());
     }
 
     #[test]
@@ -1231,9 +1218,9 @@ mod tests {
         assert_eq!(s.bytes_out, 3080);
         assert_eq!(s.responses.status_2xx, 2);
         assert_eq!(s.responses.status_4xx, 1);
-        assert_eq!(s.request_times.max, 0.070);
-        assert_eq!(s.request_times.min, 0.010);
-        assert!((s.request_times.avg - (130.0 / 3.0 / 1000.0)).abs() < 1e-9);
+        assert_eq!(s.request_times.max_sec, 0.070);
+        assert_eq!(s.request_times.min_sec, 0.010);
+        assert!((s.request_times.avg_sec - (130.0 / 3.0 / 1000.0)).abs() < 1e-9);
 
         let api = snap.get("api.example.com").unwrap();
         assert_eq!(api.requests, 1);
@@ -1245,9 +1232,9 @@ mod tests {
         c.update(200, 0, 0, 0);
         let mut snap = build_server_snapshot(vec![(b"example.com".as_ref(), &c)]);
 
-        let k404 = upstream_key_bytes("example.com", "404");
-        let kother = upstream_key_bytes("example.com", "other");
-        let kgone = upstream_key_bytes("gone.example.com", "200");
+        let k404 = join_key("example.com", "404");
+        let kother = join_key("example.com", "other");
+        let kgone = join_key("gone.example.com", "200");
         let entries: Vec<(&[u8], u64)> = vec![
             (k404.as_slice(), 3),
             (kother.as_slice(), 2),
@@ -1274,9 +1261,9 @@ mod tests {
         let mut c_api = UpstreamCounters::new();
         c_api.update(80, 40, 800, 400, 200);
 
-        let k_be1 = upstream_key_bytes("backend", "10.0.0.1:80");
-        let k_be2 = upstream_key_bytes("backend", "10.0.0.2:80");
-        let k_api = upstream_key_bytes("api", "10.0.1.1:8080");
+        let k_be1 = join_key("backend", "10.0.0.1:80");
+        let k_be2 = join_key("backend", "10.0.0.2:80");
+        let k_api = join_key("api", "10.0.1.1:8080");
 
         let entries: Vec<(&[u8], &UpstreamCounters)> = vec![
             (k_be1.as_slice(), &c_be1),
@@ -1295,7 +1282,7 @@ mod tests {
         assert_eq!(s1.out_bytes, 3700);
         assert_eq!(s1.responses.status_2xx, 2);
         assert_eq!(s1.responses.status_4xx, 1);
-        assert_eq!(s1.request_time_total, 370);
+        assert_eq!(s1.request_time_total_ms, 370);
         assert_eq!(s1.request_time_counter, 3);
         // 50, 60, 70 ms — all fall under le=100 (idx 4) and above.
         assert_eq!(s1.response_buckets[3], 1); // le=50  → {50}

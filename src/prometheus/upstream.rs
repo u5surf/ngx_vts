@@ -96,26 +96,26 @@ impl PrometheusFormatter {
                 "request_seconds_total",
                 "The request Processing time including upstream in seconds",
                 "counter",
-                (|s: &UpstreamServerStats| s.request_time_total as f64)
+                (|s: &UpstreamServerStats| s.request_time_total_ms as f64)
                     as fn(&UpstreamServerStats) -> f64,
             ),
             (
                 "request_seconds",
                 "The average of request processing times including upstream in seconds",
                 "gauge",
-                UpstreamServerStats::avg_request_time,
+                UpstreamServerStats::avg_request_time_ms,
             ),
             (
                 "response_seconds_total",
                 "The only upstream response processing time in seconds",
                 "counter",
-                |s: &UpstreamServerStats| s.response_time_total as f64,
+                |s: &UpstreamServerStats| s.response_time_total_ms as f64,
             ),
             (
                 "response_seconds",
                 "The average of only upstream response processing times in seconds",
                 "gauge",
-                UpstreamServerStats::avg_response_time,
+                UpstreamServerStats::avg_response_time_ms,
             ),
         ] {
             output.push_str(&format!(
@@ -136,7 +136,13 @@ impl PrometheusFormatter {
             &rows,
             "request_duration_seconds",
             "The histogram of request processing time including upstream",
-            |s| (&s.request_buckets, s.request_time_total, s.request_counter),
+            |s| {
+                (
+                    &s.request_buckets,
+                    s.request_time_total_ms,
+                    s.request_counter,
+                )
+            },
         );
         self.format_upstream_histogram(
             output,
@@ -146,7 +152,7 @@ impl PrometheusFormatter {
             |s| {
                 (
                     &s.response_buckets,
-                    s.response_time_total,
+                    s.response_time_total_ms,
                     s.response_time_counter,
                 )
             },
@@ -231,22 +237,20 @@ mod tests {
         server1.request_counter = 100;
         server1.in_bytes = 50000;
         server1.out_bytes = 25000;
-        server1.request_time_total = 5000;
+        server1.request_time_total_ms = 5000;
         server1.request_time_counter = 100;
-        server1.response_time_total = 2500;
+        server1.response_time_total_ms = 2500;
         server1.response_time_counter = 100;
         server1.response_buckets = [10, 20, 35, 60, 80, 95, 98, 99, 100, 100, 100];
         server1.request_buckets = [5, 15, 30, 50, 70, 90, 97, 99, 100, 100, 100];
         server1.responses.status_2xx = 95;
         server1.responses.status_4xx = 3;
         server1.responses.status_5xx = 2;
-        server1.down = false;
 
         let mut server2 = UpstreamServerStats::new("10.0.0.2:80");
         server2.request_counter = 50;
         server2.in_bytes = 25000;
         server2.out_bytes = 12500;
-        server2.down = true;
 
         zone.servers.insert("10.0.0.1:80".to_string(), server1);
         zone.servers.insert("10.0.0.2:80".to_string(), server2);

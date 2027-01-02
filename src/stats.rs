@@ -1,6 +1,6 @@
 //! Per-server-zone view types shared by the shared-memory backend
 //! (`shm.rs`), the process-local fallback (`vts_node.rs`), and the
-//! Prometheus formatter (`prometheus.rs`).
+//! Prometheus formatter (`prometheus/`).
 //!
 //! Storage layers populate these structs at snapshot time; the
 //! formatter reads them.  Field shapes match what
@@ -26,18 +26,33 @@ pub struct VtsResponseStats {
     pub status_5xx: u64,
 }
 
+impl VtsResponseStats {
+    /// Counts one response.  A status outside of 100 to 599 has no class: nginx
+    /// has 0 for a request that ended before it got one.
+    pub fn count(&mut self, status: u16) {
+        match status {
+            100..=199 => self.status_1xx += 1,
+            200..=299 => self.status_2xx += 1,
+            300..=399 => self.status_3xx += 1,
+            400..=499 => self.status_4xx += 1,
+            500..=599 => self.status_5xx += 1,
+            _ => {}
+        }
+    }
+}
+
 /// Request-time aggregate (in seconds).
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)] // `total` is populated by storage layers; reserved for a future `..._seconds_sum` metric.
+#[cfg_attr(not(test), allow(dead_code))] // Only tests read the minimum and the maximum.
 pub struct VtsRequestTimes {
     /// Sum of all observed request times.
-    pub total: f64,
+    pub total_sec: f64,
     /// Minimum observed request time (`0.0` if no requests yet).
-    pub min: f64,
+    pub min_sec: f64,
     /// Maximum observed request time.
-    pub max: f64,
-    /// Arithmetic mean (`total / count`).
-    pub avg: f64,
+    pub max_sec: f64,
+    /// Arithmetic mean (`total_sec / count`).
+    pub avg_sec: f64,
 }
 
 /// Snapshot of one server zone (`server_name` from the matched
@@ -53,8 +68,7 @@ pub struct VtsServerStats {
     pub bytes_out: u64,
     /// Per-status-class response breakdown.
     pub responses: VtsResponseStats,
-    /// Request-time aggregate (avg/min/max + `total` reserved for
-    /// `..._seconds_sum`).
+    /// Request-time aggregate.
     pub request_times: VtsRequestTimes,
     /// Cumulative request-time bucket counts for the
     /// `nginx_vts_server_request_duration_seconds` histogram.  Bound
@@ -85,4 +99,22 @@ pub struct VtsConnectionStats {
     pub handled: u64,
     /// Total client requests.
     pub requests: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_response_is_counted_in_its_class_only() {
+        let mut responses = VtsResponseStats::default();
+        for status in [0, 99, 100, 200, 299, 302, 404, 499, 500, 599, 600] {
+            responses.count(status);
+        }
+        assert_eq!(responses.status_1xx, 1);
+        assert_eq!(responses.status_2xx, 2);
+        assert_eq!(responses.status_3xx, 1);
+        assert_eq!(responses.status_4xx, 2);
+        assert_eq!(responses.status_5xx, 2);
+    }
 }

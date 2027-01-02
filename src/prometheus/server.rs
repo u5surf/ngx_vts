@@ -66,7 +66,7 @@ impl PrometheusFormatter {
         for (host, stats) in &rows {
             output.push_str(&format!(
                 "{prefix}server_request_seconds_total{{host=\"{host}\"}} {:.3}\n",
-                stats.request_times.total
+                stats.request_times.total_sec
             ));
         }
         output.push('\n');
@@ -78,7 +78,7 @@ impl PrometheusFormatter {
         for (host, stats) in &rows {
             output.push_str(&format!(
                 "{prefix}server_request_seconds{{host=\"{host}\"}} {:.3}\n",
-                stats.request_times.avg
+                stats.request_times.avg_sec
             ));
         }
         output.push('\n');
@@ -99,7 +99,7 @@ impl PrometheusFormatter {
                 "{prefix}server_request_duration_seconds_bucket{{host=\"{host}\",le=\"+Inf\"}} {requests}\n\
                  {prefix}server_request_duration_seconds_sum{{host=\"{host}\"}} {:.3}\n\
                  {prefix}server_request_duration_seconds_count{{host=\"{host}\"}} {requests}\n",
-                stats.request_times.total,
+                stats.request_times.total_sec,
                 requests = stats.requests
             ));
         }
@@ -178,13 +178,13 @@ fn sum_zones(server_stats: &HashMap<String, VtsServerStats>) -> VtsServerStats {
         sum.responses.status_3xx += stats.responses.status_3xx;
         sum.responses.status_4xx += stats.responses.status_4xx;
         sum.responses.status_5xx += stats.responses.status_5xx;
-        sum.request_times.total += stats.request_times.total;
+        sum.request_times.total_sec += stats.request_times.total_sec;
         for (total, bucket) in sum.request_buckets.iter_mut().zip(stats.request_buckets) {
             *total += bucket;
         }
     }
     if sum.requests > 0 {
-        sum.request_times.avg = sum.request_times.total / sum.requests as f64;
+        sum.request_times.avg_sec = sum.request_times.total_sec / sum.requests as f64;
     }
     sum
 }
@@ -194,7 +194,7 @@ mod tests {
     use super::*;
     use crate::stats::{VtsRequestTimes, VtsResponseStats};
 
-    fn zone(requests: u64, total: f64) -> VtsServerStats {
+    fn zone(requests: u64, total_sec: f64) -> VtsServerStats {
         VtsServerStats {
             requests,
             bytes_in: 1024,
@@ -207,10 +207,10 @@ mod tests {
                 status_5xx: 1,
             },
             request_times: VtsRequestTimes {
-                total,
-                min: 0.005,
-                max: 0.250,
-                avg: total / requests as f64,
+                total_sec,
+                min_sec: 0.005,
+                max_sec: 0.250,
+                avg_sec: total_sec / requests as f64,
             },
             request_buckets: [10, 20, 30, 35, 40, 41, 42, 42, 42, 42, 42],
             status_codes: BTreeMap::new(),
