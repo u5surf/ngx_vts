@@ -47,7 +47,7 @@ pub(crate) struct Module;
 /// a page is 4k and only 16 where it is 64k, so the floor is stated in bytes
 /// rather than pages deliberately: it is a guard against a typo, not a
 /// guarantee that the zone will hold a given number of nodes.
-const MIN_ZONE_SIZE: isize = 1024 * 1024;
+const MIN_ZONE_BYTES: isize = 1024 * 1024;
 
 /// `http`-level configuration.
 #[derive(Debug, Default)]
@@ -279,7 +279,7 @@ extern "C" fn vts_zone_directive(
         return ngx::core::NGX_CONF_ERROR;
     }
 
-    if size < MIN_ZONE_SIZE {
+    if size < MIN_ZONE_BYTES {
         ngx_conf_log_error!(
             NGX_LOG_EMERG,
             cf,

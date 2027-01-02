@@ -84,15 +84,15 @@ impl PrometheusFormatter {
     /// only just started watching.  The value is when the zone was built
     /// rather than when the process started, because that is when the
     /// counters were last zero: a reload keeps them, and so keeps this.
-    pub fn format_start_time(&self, start_time: u64) -> String {
+    pub fn format_start_time(&self, start_time_sec: u64) -> String {
         let prefix = &self.metric_prefix;
         format!(
             "# HELP {prefix}start_time_seconds Nginx start time\n\
              # TYPE {prefix}start_time_seconds gauge\n\
-             {prefix}start_time_seconds {start_time}\n\n\
+             {prefix}start_time_seconds {start_time_sec}\n\n\
              # HELP process_start_time_seconds Time the VTS counters started from zero, in seconds since the epoch\n\
              # TYPE process_start_time_seconds gauge\n\
-             process_start_time_seconds {start_time}\n\n"
+             process_start_time_seconds {start_time_sec}\n\n"
         )
     }
 }
@@ -179,7 +179,7 @@ pub fn generate_vts_status_content(
     ));
     content.push_str(&formatter.format_connection_stats(manager.get_connection_stats()));
     if let Some(zone) = zone {
-        content.push_str(&formatter.format_start_time(zone.start_time()));
+        content.push_str(&formatter.format_start_time(zone.start_time_sec()));
         content.push_str(&formatter.format_shm_info(&zone.info()));
     }
     content.push_str(&formatter.format_server_stats(&server_zone_stats));

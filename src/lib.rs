@@ -83,7 +83,7 @@ fn calculate_time_diff_ms(
 /// isn't linked); the arithmetic itself is covered by the
 /// `calculate_time_diff_ms` tests.
 #[cfg(not(test))]
-fn calculate_request_time(start_sec: u64, start_msec: u64) -> u64 {
+fn request_time_ms_since(start_sec: u64, start_msec: u64) -> u64 {
     let tp = ngx_timeofday();
     calculate_time_diff_ms(start_sec, start_msec, tp.sec as u64, tp.msec as u64)
 }
@@ -103,21 +103,21 @@ pub(crate) fn update_server_zone_stats(
     status: u16,
     bytes_in: u64,
     bytes_out: u64,
-    request_time: u64,
+    request_time_ms: u64,
 ) {
     let mut manager = match VTS_MANAGER.write() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    manager.update_server_stats(server_name, status, bytes_in, bytes_out, request_time);
+    manager.update_server_stats(server_name, status, bytes_in, bytes_out, request_time_ms);
 }
 
 /// Update upstream statistics
 pub(crate) fn update_upstream_zone_stats(
     upstream_name: &str,
     upstream_addr: &str,
-    request_time: u64,
-    upstream_response_time: u64,
+    request_time_ms: u64,
+    upstream_response_time_ms: u64,
     bytes_sent: u64,
     bytes_received: u64,
     status_code: u16,
@@ -129,8 +129,8 @@ pub(crate) fn update_upstream_zone_stats(
     manager.update_upstream_stats(
         upstream_name,
         upstream_addr,
-        request_time,
-        upstream_response_time,
+        request_time_ms,
+        upstream_response_time_ms,
         bytes_sent,
         bytes_received,
         status_code,
@@ -148,16 +148,16 @@ pub(crate) fn update_connection_stats(connections: VtsConnectionStats) {
 
 /// Record one upstream attempt observed in the LOG_PHASE.
 ///
-/// `request_time` is the whole request's elapsed time (see
-/// [`calculate_request_time`]); the caller computes it once and shares
+/// `request_time_ms` is the whole request's elapsed time (see
+/// [`request_time_ms_since`]); the caller computes it once and shares
 /// it across every attempt of the same request.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn track_upstream_request(
     zone: Option<SharedZone<'_>>,
     upstream_name: &str,
     server_addr: &str,
-    request_time: u64,
-    upstream_response_time: u64,
+    request_time_ms: u64,
+    upstream_response_time_ms: u64,
     bytes_sent: u64,
     bytes_received: u64,
     status_code: u16,
@@ -169,8 +169,8 @@ pub(crate) fn track_upstream_request(
         zone.record_upstream(
             upstream_name,
             server_addr,
-            request_time,
-            upstream_response_time,
+            request_time_ms,
+            upstream_response_time_ms,
             bytes_sent,
             bytes_received,
             status_code,
@@ -181,8 +181,8 @@ pub(crate) fn track_upstream_request(
     update_upstream_zone_stats(
         upstream_name,
         server_addr,
-        request_time,
-        upstream_response_time,
+        request_time_ms,
+        upstream_response_time_ms,
         bytes_sent,
         bytes_received,
         status_code,
@@ -310,13 +310,20 @@ pub(crate) fn track_server_request(
     status: u16,
     bytes_in: u64,
     bytes_out: u64,
-    request_time: u64,
+    request_time_ms: u64,
     slot: Option<crate::status_codes::StatusCodeSlot>,
 ) {
     // Same dispatch as `track_upstream_request`: shared memory wins
     // when configured, otherwise the process-local manager is used.
     if let Some(zone) = zone {
-        zone.record_server(server_name, status, bytes_in, bytes_out, request_time, slot);
+        zone.record_server(
+            server_name,
+            status,
+            bytes_in,
+            bytes_out,
+            request_time_ms,
+            slot,
+        );
         return;
     }
 
@@ -325,7 +332,7 @@ pub(crate) fn track_server_request(
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    manager.update_server_stats(server_name, status, bytes_in, bytes_out, request_time);
+    manager.update_server_stats(server_name, status, bytes_in, bytes_out, request_time_ms);
     if let Some(slot) = slot {
         manager.update_status_code(server_name, slot);
     }
@@ -688,12 +695,12 @@ mod integration_tests {
             } else {
                 200
             };
-            let request_time = 40 + (i % 30);
-            let upstream_time = request_time / 2;
+            let request_time_ms = 40 + (i % 30);
+            let upstream_time = request_time_ms / 2;
             update_upstream_zone_stats(
                 "backend",
                 "127.0.0.1:8080",
-                request_time,
+                request_time_ms,
                 upstream_time,
                 1500,
                 750,

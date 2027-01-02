@@ -56,13 +56,13 @@ pub struct UpstreamServerStats {
     pub responses: VtsResponseStats,
 
     /// Total request processing time in milliseconds
-    pub request_time_total: u64,
+    pub request_time_total_ms: u64,
 
     /// Counter for request time measurements (for average calculation)
     pub request_time_counter: u64,
 
     /// Total upstream response time in milliseconds
-    pub response_time_total: u64,
+    pub response_time_total_ms: u64,
 
     /// Counter for response time measurements (for average calculation)
     pub response_time_counter: u64,
@@ -114,9 +114,9 @@ impl UpstreamServerStats {
             in_bytes: 0,
             out_bytes: 0,
             responses: VtsResponseStats::default(),
-            request_time_total: 0,
+            request_time_total_ms: 0,
             request_time_counter: 0,
-            response_time_total: 0,
+            response_time_total_ms: 0,
             response_time_counter: 0,
             response_buckets: [0; RESPONSE_TIME_BUCKET_COUNT],
             request_buckets: [0; RESPONSE_TIME_BUCKET_COUNT],
@@ -143,22 +143,22 @@ impl UpstreamServerStats {
     ///
     /// # Arguments
     ///
-    /// * `request_time` - Total request processing time in milliseconds
-    /// * `upstream_response_time` - Upstream response time in milliseconds
-    pub fn update_timing(&mut self, request_time: u64, upstream_response_time: u64) {
+    /// * `request_time_ms` - Total request processing time in milliseconds
+    /// * `upstream_response_time_ms` - Upstream response time in milliseconds
+    pub fn update_timing(&mut self, request_time_ms: u64, upstream_response_time_ms: u64) {
         // As in `shm.rs::UpstreamCounters::update`, 0 is a real sample.
-        self.request_time_total += request_time;
+        self.request_time_total_ms += request_time_ms;
         self.request_time_counter += 1;
         for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
-            if request_time <= bound {
+            if request_time_ms <= bound {
                 self.request_buckets[i] += 1;
             }
         }
 
-        self.response_time_total += upstream_response_time;
+        self.response_time_total_ms += upstream_response_time_ms;
         self.response_time_counter += 1;
         for (i, &bound) in RESPONSE_TIME_BUCKET_BOUNDS_MS.iter().enumerate() {
-            if upstream_response_time <= bound {
+            if upstream_response_time_ms <= bound {
                 self.response_buckets[i] += 1;
             }
         }
@@ -169,9 +169,9 @@ impl UpstreamServerStats {
     /// # Returns
     ///
     /// Average request time in milliseconds, or 0.0 if no requests recorded
-    pub fn avg_request_time(&self) -> f64 {
+    pub fn avg_request_time_ms(&self) -> f64 {
         if self.request_time_counter > 0 {
-            self.request_time_total as f64 / self.request_time_counter as f64
+            self.request_time_total_ms as f64 / self.request_time_counter as f64
         } else {
             0.0
         }
@@ -182,9 +182,9 @@ impl UpstreamServerStats {
     /// # Returns
     ///
     /// Average response time in milliseconds, or 0.0 if no responses recorded
-    pub fn avg_response_time(&self) -> f64 {
+    pub fn avg_response_time_ms(&self) -> f64 {
         if self.response_time_counter > 0 {
-            self.response_time_total as f64 / self.response_time_counter as f64
+            self.response_time_total_ms as f64 / self.response_time_counter as f64
         } else {
             0.0
         }
@@ -279,15 +279,15 @@ mod tests {
         stats.update_timing(200, 75);
         stats.update_timing(0, 0);
 
-        assert_eq!(stats.request_time_total, 300);
+        assert_eq!(stats.request_time_total_ms, 300);
         assert_eq!(stats.request_time_counter, 3);
         assert_eq!(stats.request_buckets[4], 2); // le=100 → {0,100}
         assert_eq!(stats.request_buckets[5], 3); // le=250 → {0,100,200}
-        assert_eq!(stats.response_time_total, 125);
+        assert_eq!(stats.response_time_total_ms, 125);
         assert_eq!(stats.response_time_counter, 3);
 
-        assert_eq!(stats.avg_request_time(), 100.0);
-        assert_eq!(stats.avg_response_time(), 125.0 / 3.0);
+        assert_eq!(stats.avg_request_time_ms(), 100.0);
+        assert_eq!(stats.avg_response_time_ms(), 125.0 / 3.0);
 
         // 50ms ≤ le=50 (idx 3); 75ms first lands in le=100 (idx 4).
         assert_eq!(stats.response_buckets[3], 2);

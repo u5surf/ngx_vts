@@ -52,12 +52,12 @@ impl VtsStatsManager {
         status: u16,
         bytes_in: u64,
         bytes_out: u64,
-        request_time: u64,
+        request_time_ms: u64,
     ) {
         self.stats
             .entry(server_name.to_string())
             .or_insert_with(ServerCounters::new)
-            .update(status, bytes_in, bytes_out, request_time);
+            .update(status, bytes_in, bytes_out, request_time_ms);
     }
 
     /// Count one request against a status code of a server zone.
@@ -76,8 +76,8 @@ impl VtsStatsManager {
         &mut self,
         upstream_name: &str,
         upstream_addr: &str,
-        request_time: u64,
-        upstream_response_time: u64,
+        request_time_ms: u64,
+        upstream_response_time_ms: u64,
         bytes_sent: u64,
         bytes_received: u64,
         status_code: u16,
@@ -98,7 +98,7 @@ impl VtsStatsManager {
         server_stats.update_response_status(status_code);
 
         // Update timing
-        server_stats.update_timing(request_time, upstream_response_time);
+        server_stats.update_timing(request_time_ms, upstream_response_time_ms);
     }
 
     /// Get upstream zone statistics (test helper).
@@ -175,8 +175,8 @@ mod tests {
         assert_eq!(s.bytes_out, 1700);
         assert_eq!(s.responses.status_2xx, 2);
         assert_eq!(s.responses.status_4xx, 1);
-        assert_eq!(s.request_times.min, 0.050);
-        assert_eq!(s.request_times.max, 0.200);
+        assert_eq!(s.request_times.min_sec, 0.050);
+        assert_eq!(s.request_times.max_sec, 0.200);
     }
 
     #[test]
@@ -326,8 +326,8 @@ mod tests {
         manager.update_upstream_stats(
             "backend",
             "10.0.0.1:80",
-            100,  // request_time
-            50,   // upstream_response_time
+            100,  // request_time_ms
+            50,   // upstream_response_time_ms
             1024, // bytes_sent
             512,  // bytes_received
             200,  // status_code

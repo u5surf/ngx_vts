@@ -36,9 +36,9 @@ pub struct VtsCacheStats {
 #[derive(Debug, Clone, Default)]
 pub struct VtsCacheSizeStats {
     /// Maximum cache size in bytes
-    pub max_size: u64,
+    pub max_bytes: u64,
     /// Currently used cache size in bytes
-    pub used_size: u64,
+    pub used_bytes: u64,
 }
 
 /// Combined cache statistics for a cache zone
@@ -109,12 +109,12 @@ impl VtsCacheSizeStats {
     ///
     /// # Arguments
     ///
-    /// * `max_size` - Maximum cache size in bytes
-    /// * `used_size` - Currently used cache size in bytes
-    pub fn new(max_size: u64, used_size: u64) -> Self {
+    /// * `max_bytes` - Maximum cache size in bytes
+    /// * `used_bytes` - Currently used cache size in bytes
+    pub fn new(max_bytes: u64, used_bytes: u64) -> Self {
         Self {
-            max_size,
-            used_size,
+            max_bytes,
+            used_bytes,
         }
     }
 
@@ -284,8 +284,8 @@ mod tests {
     #[test]
     fn test_cache_size_stats() {
         let size_stats = VtsCacheSizeStats::new(1000, 500);
-        assert_eq!(size_stats.max_size, 1000);
-        assert_eq!(size_stats.used_size, 500);
+        assert_eq!(size_stats.max_bytes, 1000);
+        assert_eq!(size_stats.used_bytes, 500);
     }
 
     #[test]
@@ -302,14 +302,14 @@ mod tests {
     #[test]
     fn test_size_from_blocks() {
         let size = VtsCacheSizeStats::from_blocks(1024, 3, 4096);
-        assert_eq!(size.max_size, 4_194_304);
-        assert_eq!(size.used_size, 12_288);
+        assert_eq!(size.max_bytes, 4_194_304);
+        assert_eq!(size.used_bytes, 12_288);
 
-        assert_eq!(VtsCacheSizeStats::from_blocks(1, -1, 4096).used_size, 0);
+        assert_eq!(VtsCacheSizeStats::from_blocks(1, -1, 4096).used_bytes, 0);
 
         // What nginx has without a `max_size`.
         let size = VtsCacheSizeStats::from_blocks(i64::MAX / 4096, 0, 4096);
-        assert_eq!(size.max_size, i64::MAX as u64 / 4096 * 4096);
+        assert_eq!(size.max_bytes, i64::MAX as u64 / 4096 * 4096);
     }
 
     #[test]
@@ -329,10 +329,10 @@ mod tests {
 
         assert_eq!(zones.len(), 3);
         assert_eq!(zones["used"].cache.hit, 1);
-        assert_eq!(zones["used"].size.as_ref().unwrap().used_size, 500);
+        assert_eq!(zones["used"].size.as_ref().unwrap().used_bytes, 500);
         assert_eq!(zones["idle"].name, "idle");
         assert_eq!(zones["idle"].cache.total_requests(), 0);
-        assert_eq!(zones["idle"].size.as_ref().unwrap().max_size, 2000);
+        assert_eq!(zones["idle"].size.as_ref().unwrap().max_bytes, 2000);
         assert!(zones["removed"].size.is_none());
     }
 

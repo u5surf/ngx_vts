@@ -141,12 +141,12 @@ impl HttpRequestHandler for VtsLogHandler {
 
         // The elapsed request time is the same for the server zone and
         // for every upstream attempt, so read the clock once.
-        let request_time = crate::calculate_request_time(r.start_sec as u64, r.start_msec as u64);
+        let request_time_ms = crate::request_time_ms_since(r.start_sec as u64, r.start_msec as u64);
 
         let zone = crate::module::shared_zone(r);
 
-        record_server_zone(zone, r, request_time);
-        record_upstream_and_cache(zone, req, request_time, &redirected);
+        record_server_zone(zone, r, request_time_ms);
+        record_upstream_and_cache(zone, req, request_time_ms, &redirected);
 
         Status::NGX_DECLINED
     }
@@ -157,7 +157,7 @@ impl HttpRequestHandler for VtsLogHandler {
 }
 
 /// Server-zone update, performed for every main request.
-fn record_server_zone(zone: Option<SharedZone<'_>>, r: &ngx_http_request_t, request_time: u64) {
+fn record_server_zone(zone: Option<SharedZone<'_>>, r: &ngx_http_request_t, request_time_ms: u64) {
     // Key on the matched server block's first `server_name` rather
     // than the raw `Host` header (`r->headers_in.server`): that
     // header is attacker-controlled and has unbounded cardinality,
@@ -188,7 +188,7 @@ fn record_server_zone(zone: Option<SharedZone<'_>>, r: &ngx_http_request_t, requ
         status,
         bytes_in,
         bytes_out,
-        request_time,
+        request_time_ms,
         slot,
     );
 }
@@ -198,7 +198,7 @@ fn record_server_zone(zone: Option<SharedZone<'_>>, r: &ngx_http_request_t, requ
 fn record_upstream_and_cache(
     zone: Option<SharedZone<'_>>,
     req: &Request,
-    request_time: u64,
+    request_time_ms: u64,
     redirected: &Earlier,
 ) {
     let r: &ngx_http_request_t = req.as_ref();
@@ -235,7 +235,7 @@ fn record_upstream_and_cache(
             zone,
             upstream_name,
             peer,
-            request_time,
+            request_time_ms,
             st.response_time as u64,
             to_u64(st.bytes_sent),
             to_u64(st.bytes_received),

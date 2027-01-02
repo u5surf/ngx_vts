@@ -53,7 +53,7 @@ impl PrometheusFormatter {
             output.push_str(&format!(
                 "{prefix}cache_usage_bytes{{cache_zone=\"{zone}\",cache_size=\"max\"}} {}\n\
                  {prefix}cache_usage_bytes{{cache_zone=\"{zone}\",cache_size=\"used\"}} {}\n",
-                size.max_size, size.used_size
+                size.max_bytes, size.used_bytes
             ));
         }
         output.push('\n');
