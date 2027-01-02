@@ -153,6 +153,8 @@ model without nginx.
 - A C compiler (`cc` / `clang`).
 - pcre2 and zlib headers for the nginx build.
 
+CI builds and tests only on 64-bit Linux (x86_64). 32-bit platforms are untested.
+
 ### Build the Rust cdylib
 
 ```bash
