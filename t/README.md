@@ -54,6 +54,7 @@ cpanm --notest Test::Nginx
 | `020.upstream_expiry.t` | no original | a peer that a re-resolve takes out of its group loses its counters after a while, and the memory comes back, also when the worker that does this was killed, after a reload, and with `master_process off`; an idle peer of the group keeps them, and so does one that comes back soon. Moves the clock of nginx forward by preloading `clock_offset.c`, so it needs a C compiler. Starts nginx itself, as `016` does |
 | `021.upstream_names.t` | no original | a request whose `proxy_pass` names the group in a variable is counted against that group, under the group's own name; an address given in a variable makes no entry; without a `vts_zone`, `/status` lists no upstream that the configuration does not have |
 | `022.upstream_stats.t` | no original | `vts_upstream_stats off` logs a warning and peers are counted all the same; `on` is silent; any other value stops nginx from starting |
+| `026.clock_set_back.t` | no original | a request during which the clock is set back takes no time, as in `$request_time` of nginx. Preloads `clock_offset.c`, as `020` does |
 
 ## What is not ported, and why
 

@@ -51,30 +51,18 @@ mod status_codes;
 mod upstream_stats;
 mod vts_node;
 
-/// Calculate request time difference in milliseconds
-/// This implements the nginx-module-vts time calculation logic
+/// The milliseconds between two times of day, each given as seconds and
+/// milliseconds. Like `$request_time` of nginx, 0 if the clock was set back in
+/// between. That shows only in the whole difference: the milliseconds may have
+/// gone forward while the seconds went back.
 fn calculate_time_diff_ms(
-    start_sec: u64,
-    start_msec: u64,
-    current_sec: u64,
-    current_msec: u64,
+    start_sec: i64,
+    start_msec: i64,
+    current_sec: i64,
+    current_msec: i64,
 ) -> u64 {
-    // Calculate time difference in milliseconds
-    // Formula: (current_sec - start_sec) * 1000 + (current_msec - start_msec)
-    if current_msec >= start_msec {
-        let sec_diff = current_sec.saturating_sub(start_sec);
-        let msec_diff = current_msec - start_msec;
-        sec_diff * 1000 + msec_diff
-    } else {
-        // Only borrow if current_sec > start_sec, otherwise return 0 to avoid underflow
-        if current_sec > start_sec {
-            let sec_diff = current_sec - (start_sec + 1);
-            let msec_diff = (current_msec + 1000) - start_msec;
-            sec_diff * 1000 + msec_diff
-        } else {
-            0
-        }
-    }
+    let diff_ms = (current_sec - start_sec) * 1000 + (current_msec - start_msec);
+    diff_ms.max(0) as u64
 }
 
 /// Calculate elapsed milliseconds since the request started, reading
@@ -83,9 +71,16 @@ fn calculate_time_diff_ms(
 /// isn't linked); the arithmetic itself is covered by the
 /// `calculate_time_diff_ms` tests.
 #[cfg(not(test))]
-fn request_time_ms_since(start_sec: u64, start_msec: u64) -> u64 {
+// The casts do nothing where `time_t` has 64 bits, but it can have 32.
+#[allow(clippy::unnecessary_cast)]
+fn request_time_ms_since(start_sec: time_t, start_msec: ngx_msec_t) -> u64 {
     let tp = ngx_timeofday();
-    calculate_time_diff_ms(start_sec, start_msec, tp.sec as u64, tp.msec as u64)
+    calculate_time_diff_ms(
+        start_sec as i64,
+        start_msec as i64,
+        tp.sec as i64,
+        tp.msec as i64,
+    )
 }
 
 /// Global VTS statistics manager
@@ -1068,5 +1063,11 @@ mod tests {
         // Same second but msec went backwards (clock skew): return 0
         // rather than panic / underflow.
         assert_eq!(crate::calculate_time_diff_ms(100, 500, 100, 100), 0);
+    }
+
+    #[test]
+    fn calculate_time_diff_ms_clamps_zero_when_only_the_seconds_go_back() {
+        assert_eq!(crate::calculate_time_diff_ms(100, 100, 98, 400), 0);
+        assert_eq!(crate::calculate_time_diff_ms(100, 0, 99, 999), 0);
     }
 }

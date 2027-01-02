@@ -140,7 +140,7 @@ impl HttpRequestHandler for VtsLogHandler {
 
         // The elapsed request time is the same for the server zone and
         // for every upstream attempt, so read the clock once.
-        let request_time_ms = crate::request_time_ms_since(r.start_sec as u64, r.start_msec as u64);
+        let request_time_ms = crate::request_time_ms_since(r.start_sec, r.start_msec);
 
         let zone = crate::module::shared_zone(r);
 
