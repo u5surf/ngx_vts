@@ -337,7 +337,7 @@ zone. What still differs:
 
 | Directive | Context | Args | Description |
 |-----------|---------|------|-------------|
-| `vts_zone` | `http` | `name size` | Declare the shared-memory zone backing all counters. Minimum size is 1 MB; without this directive the module silently falls back to process-local counters (mainly useful for tests). |
+| `vts_zone` | `http` | `name size` | Declare the shared-memory zone backing all counters. Can be given once. Minimum size is 1 MB; without this directive the module silently falls back to process-local counters (mainly useful for tests). |
 | `vts_status` | `location` | — | Render the Prometheus text response at this location. Open to everyone unless the location is restricted, see below. |
 | `vts_measure_status_codes` | `http` | `all \| code ...` | Count requests per status code for every server zone, as `nginx_vts_status_code_requests_total`. Codes are 100–599; anything not listed is counted as `other`. The original's `vhost_traffic_status_measure_status_codes`. Off by default. |
 | `vts_upstream_stats` | `http`, `server`, `location` | `on \| off` | Accepted for backward compatibility, without effect: upstream stats are always collected. `off` logs a warning. |
