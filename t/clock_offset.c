@@ -1,10 +1,12 @@
 /*
- * Moves the monotonic clock of nginx forward, for the tests of what takes an
- * hour. Preloaded into nginx by the test; nothing of this is in the module.
+ * Moves the clocks of nginx, for the tests of what takes an hour and of a clock
+ * that is set back. Preloaded into nginx by the test; nothing of this is in the
+ * module.
  *
- * The offset, in seconds, is an int64_t in the file that CLOCK_OFFSET_FILE
- * names. The master maps it when it starts and the workers inherit the mapping,
- * so what the test writes there takes effect in all of them at once.
+ * The file that CLOCK_OFFSET_FILE names holds the offsets as int64_t, both in
+ * seconds: of the monotonic clock, and then of the time of day, which may be
+ * left out. The master maps it when it starts and the workers inherit the
+ * mapping, so what the test writes there takes effect in all of them at once.
  */
 
 #define _GNU_SOURCE
@@ -13,6 +15,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -21,6 +24,9 @@
 #endif
 
 
+enum { MONOTONIC, TIME_OF_DAY, OFFSETS };
+
+/* what is beyond the end of the file, but on its last page, reads as 0 */
 static volatile int64_t  *offset;
 
 
@@ -42,7 +48,7 @@ clock_offset_init(void)
         _exit(126);
     }
 
-    p = mmap(NULL, sizeof(int64_t), PROT_READ, MAP_SHARED, fd, 0);
+    p = mmap(NULL, OFFSETS * sizeof(int64_t), PROT_READ, MAP_SHARED, fd, 0);
     if (p == MAP_FAILED) {
         _exit(126);
     }
@@ -65,7 +71,26 @@ clock_offset_gettime(clockid_t id, struct timespec *ts)
 #endif
 
     if (rc == 0 && offset != NULL && id != CLOCK_REALTIME) {
-        ts->tv_sec += *offset;
+        ts->tv_sec += offset[MONOTONIC];
+    }
+
+    return rc;
+}
+
+
+static int
+clock_offset_gettimeofday(struct timeval *tv, void *tz)
+{
+    int  rc;
+
+#ifdef __APPLE__
+    rc = gettimeofday(tv, tz);
+#else
+    rc = syscall(SYS_gettimeofday, tv, tz);
+#endif
+
+    if (rc == 0 && tv != NULL && offset != NULL) {
+        tv->tv_sec += offset[TIME_OF_DAY];
     }
 
     return rc;
@@ -78,8 +103,9 @@ __attribute__((used, section("__DATA,__interpose")))
 static const struct {
     const void  *replacement;
     const void  *replacee;
-} clock_offset_interpose = {
-    (const void *) clock_offset_gettime, (const void *) clock_gettime
+} clock_offset_interpose[] = {
+    { (const void *) clock_offset_gettime, (const void *) clock_gettime },
+    { (const void *) clock_offset_gettimeofday, (const void *) gettimeofday }
 };
 
 #else
@@ -88,6 +114,13 @@ int
 clock_gettime(clockid_t id, struct timespec *ts)
 {
     return clock_offset_gettime(id, ts);
+}
+
+
+int
+gettimeofday(struct timeval *restrict tv, void *restrict tz)
+{
+    return clock_offset_gettimeofday(tv, tz);
 }
 
 #endif
