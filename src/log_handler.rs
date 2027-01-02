@@ -171,10 +171,10 @@ fn record_server_zone(zone: Option<SharedZone<'_>>, r: &ngx_http_request_t, requ
         .and_then(|cscf| as_key(cscf.server_name.as_bytes()))
         .unwrap_or(DEFAULT_SERVER_ZONE);
 
-    let status = match r.headers_out.status {
-        0 => 200,
-        s => s as u16,
-    };
+    // 0 if the request ended before it had one, as when an HTTP/2 client
+    // leaves halfway through its headers. nginx logs that as 000. It counts
+    // as a request, but in no class.
+    let status = r.headers_out.status as u16;
 
     let bytes_in = to_u64(r.request_length);
     // SAFETY: a request being logged still owns its connection.
