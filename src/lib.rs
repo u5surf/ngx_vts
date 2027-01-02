@@ -71,9 +71,16 @@ fn calculate_time_diff_ms(
 /// isn't linked); the arithmetic itself is covered by the
 /// `calculate_time_diff_ms` tests.
 #[cfg(not(test))]
-fn request_time_ms_since(start_sec: i64, start_msec: i64) -> u64 {
+// The casts do nothing where `time_t` has 64 bits, but it can have 32.
+#[allow(clippy::unnecessary_cast)]
+fn request_time_ms_since(start_sec: time_t, start_msec: ngx_msec_t) -> u64 {
     let tp = ngx_timeofday();
-    calculate_time_diff_ms(start_sec, start_msec, tp.sec as i64, tp.msec as i64)
+    calculate_time_diff_ms(
+        start_sec as i64,
+        start_msec as i64,
+        tp.sec as i64,
+        tp.msec as i64,
+    )
 }
 
 /// Global VTS statistics manager

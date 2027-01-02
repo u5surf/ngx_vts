@@ -3,10 +3,11 @@
  * that is set back. Preloaded into nginx by the test; nothing of this is in the
  * module.
  *
- * The file that CLOCK_OFFSET_FILE names holds the offsets as int64_t, both in
- * seconds: of the monotonic clock, and then of the time of day, which may be
- * left out. The master maps it when it starts and the workers inherit the
- * mapping, so what the test writes there takes effect in all of them at once.
+ * The file that CLOCK_OFFSET_FILE names holds two int64_t: the seconds to add to
+ * the monotonic clock, and the time of day in milliseconds, at which that clock
+ * then stands still. The second may be left out or 0 for the real time. The
+ * master maps the file when it starts and the workers inherit the mapping, so
+ * what the test writes there takes effect in all of them at once.
  */
 
 #define _GNU_SOURCE
@@ -24,10 +25,10 @@
 #endif
 
 
-enum { MONOTONIC, TIME_OF_DAY, OFFSETS };
+enum { MONOTONIC_OFFSET, TIME_OF_DAY, VALUES };
 
 /* what is beyond the end of the file, but on its last page, reads as 0 */
-static volatile int64_t  *offset;
+static volatile int64_t  *clocks;
 
 
 __attribute__((constructor))
@@ -48,13 +49,13 @@ clock_offset_init(void)
         _exit(126);
     }
 
-    p = mmap(NULL, OFFSETS * sizeof(int64_t), PROT_READ, MAP_SHARED, fd, 0);
+    p = mmap(NULL, VALUES * sizeof(int64_t), PROT_READ, MAP_SHARED, fd, 0);
     if (p == MAP_FAILED) {
         _exit(126);
     }
 
     close(fd);
-    offset = p;
+    clocks = p;
 }
 
 
@@ -70,8 +71,8 @@ clock_offset_gettime(clockid_t id, struct timespec *ts)
     rc = syscall(SYS_clock_gettime, id, ts);
 #endif
 
-    if (rc == 0 && offset != NULL && id != CLOCK_REALTIME) {
-        ts->tv_sec += offset[MONOTONIC];
+    if (rc == 0 && clocks != NULL && id != CLOCK_REALTIME) {
+        ts->tv_sec += clocks[MONOTONIC_OFFSET];
     }
 
     return rc;
@@ -81,7 +82,8 @@ clock_offset_gettime(clockid_t id, struct timespec *ts)
 static int
 clock_offset_gettimeofday(struct timeval *tv, void *tz)
 {
-    int  rc;
+    int      rc;
+    int64_t  ms;
 
 #ifdef __APPLE__
     rc = gettimeofday(tv, tz);
@@ -89,8 +91,11 @@ clock_offset_gettimeofday(struct timeval *tv, void *tz)
     rc = syscall(SYS_gettimeofday, tv, tz);
 #endif
 
-    if (rc == 0 && tv != NULL && offset != NULL) {
-        tv->tv_sec += offset[TIME_OF_DAY];
+    ms = clocks != NULL ? clocks[TIME_OF_DAY] : 0;
+
+    if (rc == 0 && tv != NULL && ms != 0) {
+        tv->tv_sec = ms / 1000;
+        tv->tv_usec = ms % 1000 * 1000;
     }
 
     return rc;
