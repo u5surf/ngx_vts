@@ -249,15 +249,18 @@ pub(crate) fn collect_connections() {
 #[cfg(not(test))]
 fn count_connections() -> Option<VtsConnectionStats> {
     // SAFETY: a worker has one cycle, and allocates `connection_n` connections
-    // for it before it handles any request.
-    let connections = unsafe {
+    // for it before it handles any request. nginx sets only some fields of an
+    // unused one, `fd` among them, so this reads `fd` through the pointer and
+    // makes no reference to a connection.
+    let active = unsafe {
         let cycle = ngx_cycle.as_ref()?;
         if cycle.connections.is_null() {
             return None;
         }
-        std::slice::from_raw_parts(cycle.connections, cycle.connection_n)
+        (0..cycle.connection_n)
+            .filter(|&i| (*cycle.connections.add(i)).fd != -1)
+            .count() as u64
     };
-    let active = connections.iter().filter(|c| c.fd != -1).count() as u64;
 
     Some(VtsConnectionStats {
         active,
