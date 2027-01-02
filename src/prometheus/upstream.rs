@@ -62,11 +62,13 @@ impl PrometheusFormatter {
             "# HELP {prefix}upstream_bytes_total The request/response bytes\n\
              # TYPE {prefix}upstream_bytes_total counter\n"
         ));
+        // As for a server, the request is "in" and the response "out", though
+        // nginx sends the one to the peer and receives the other.
         for (labels, stats) in &rows {
             output.push_str(&format!(
                 "{prefix}upstream_bytes_total{{{labels},direction=\"in\"}} {}\n\
                  {prefix}upstream_bytes_total{{{labels},direction=\"out\"}} {}\n",
-                stats.in_bytes, stats.out_bytes
+                stats.bytes_sent, stats.bytes_received
             ));
         }
         output.push('\n');
@@ -235,8 +237,8 @@ mod tests {
 
         let mut server1 = UpstreamServerStats::new("10.0.0.1:80");
         server1.request_counter = 100;
-        server1.in_bytes = 50000;
-        server1.out_bytes = 25000;
+        server1.bytes_received = 50000;
+        server1.bytes_sent = 25000;
         server1.request_time_total_ms = 5000;
         server1.request_time_counter = 100;
         server1.response_time_total_ms = 2500;
@@ -249,8 +251,8 @@ mod tests {
 
         let mut server2 = UpstreamServerStats::new("10.0.0.2:80");
         server2.request_counter = 50;
-        server2.in_bytes = 25000;
-        server2.out_bytes = 12500;
+        server2.bytes_received = 25000;
+        server2.bytes_sent = 12500;
 
         zone.servers.insert("10.0.0.1:80".to_string(), server1);
         zone.servers.insert("10.0.0.2:80".to_string(), server2);
@@ -315,8 +317,8 @@ mod tests {
         assert!(!out.contains(
             "nginx_vts_upstream_requests_total{upstream=\"test_backend\",backend=\"10.0.0.1:80\"}"
         ));
-        assert!(out.contains("nginx_vts_upstream_bytes_total{upstream=\"test_backend\",backend=\"10.0.0.1:80\",direction=\"in\"} 50000"));
-        assert!(out.contains("nginx_vts_upstream_bytes_total{upstream=\"test_backend\",backend=\"10.0.0.1:80\",direction=\"out\"} 25000"));
+        assert!(out.contains("nginx_vts_upstream_bytes_total{upstream=\"test_backend\",backend=\"10.0.0.1:80\",direction=\"out\"} 50000"));
+        assert!(out.contains("nginx_vts_upstream_bytes_total{upstream=\"test_backend\",backend=\"10.0.0.1:80\",direction=\"in\"} 25000"));
         assert!(out.contains(
             "nginx_vts_upstream_server_up{upstream=\"test_backend\",backend=\"10.0.0.1:80\"} 1"
         ));

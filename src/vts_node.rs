@@ -88,8 +88,8 @@ impl VtsStatsManager {
         let server_stats = upstream_zone.server_entry(upstream_addr);
 
         server_stats.request_counter += 1;
-        server_stats.in_bytes += bytes_received;
-        server_stats.out_bytes += bytes_sent;
+        server_stats.bytes_received += bytes_received;
+        server_stats.bytes_sent += bytes_sent;
         server_stats.responses.count(status_code);
         server_stats.update_timing(request_time_ms, upstream_response_time_ms);
     }
@@ -334,8 +334,8 @@ mod tests {
         // Verify server statistics
         let server_stats = upstream_zone.servers.get("10.0.0.1:80").unwrap();
         assert_eq!(server_stats.request_counter, 1);
-        assert_eq!(server_stats.in_bytes, 512);
-        assert_eq!(server_stats.out_bytes, 1024);
+        assert_eq!(server_stats.bytes_received, 512);
+        assert_eq!(server_stats.bytes_sent, 1024);
         assert_eq!(server_stats.responses.status_2xx, 1);
     }
 

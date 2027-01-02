@@ -172,8 +172,8 @@ impl ServerCounters {
 #[derive(Clone, Copy)]
 pub struct UpstreamCounters {
     pub request_counter: u64,
-    pub in_bytes: u64,
-    pub out_bytes: u64,
+    pub bytes_received: u64,
+    pub bytes_sent: u64,
     pub status_1xx: u64,
     pub status_2xx: u64,
     pub status_3xx: u64,
@@ -196,8 +196,8 @@ impl UpstreamCounters {
     fn new() -> Self {
         Self {
             request_counter: 0,
-            in_bytes: 0,
-            out_bytes: 0,
+            bytes_received: 0,
+            bytes_sent: 0,
             status_1xx: 0,
             status_2xx: 0,
             status_3xx: 0,
@@ -225,8 +225,8 @@ impl UpstreamCounters {
     fn into_stats(self, server: &str) -> UpstreamServerStats {
         let mut stats = UpstreamServerStats::new(server);
         stats.request_counter = self.request_counter;
-        stats.in_bytes = self.in_bytes;
-        stats.out_bytes = self.out_bytes;
+        stats.bytes_received = self.bytes_received;
+        stats.bytes_sent = self.bytes_sent;
         stats.responses = VtsResponseStats {
             status_1xx: self.status_1xx,
             status_2xx: self.status_2xx,
@@ -252,8 +252,8 @@ impl UpstreamCounters {
         status: u16,
     ) {
         self.request_counter += 1;
-        self.in_bytes += bytes_received;
-        self.out_bytes += bytes_sent;
+        self.bytes_received += bytes_received;
+        self.bytes_sent += bytes_sent;
         // A time of 0 is a request that took less than a millisecond, not a
         // missing measurement, here and for the response below.
         self.request_time_total_ms += request_time_ms;
@@ -1102,8 +1102,8 @@ mod tests {
         c.update(150, 70, 1500, 700, 404);
 
         assert_eq!(c.request_counter, 3);
-        assert_eq!(c.in_bytes, 1800);
-        assert_eq!(c.out_bytes, 3700);
+        assert_eq!(c.bytes_received, 1800);
+        assert_eq!(c.bytes_sent, 3700);
         assert_eq!(c.status_2xx, 2);
         assert_eq!(c.status_4xx, 1);
         assert_eq!(c.request_time_total_ms, 370);
@@ -1278,8 +1278,8 @@ mod tests {
 
         let s1 = backend.servers.get("10.0.0.1:80").unwrap();
         assert_eq!(s1.request_counter, 3);
-        assert_eq!(s1.in_bytes, 1800);
-        assert_eq!(s1.out_bytes, 3700);
+        assert_eq!(s1.bytes_received, 1800);
+        assert_eq!(s1.bytes_sent, 3700);
         assert_eq!(s1.responses.status_2xx, 2);
         assert_eq!(s1.responses.status_4xx, 1);
         assert_eq!(s1.request_time_total_ms, 370);
