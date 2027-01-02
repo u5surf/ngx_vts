@@ -11,8 +11,8 @@
 use core::time::Duration;
 
 use ngx::async_::{sleep, spawn};
-use ngx::core::{ngx_process, NgxProcess, Status};
-use ngx::ffi::{ngx_cycle, ngx_cycle_t, ngx_exiting, ngx_int_t, ngx_msec_t};
+use ngx::core::{ngx_process, NgxProcess};
+use ngx::ffi::{ngx_cycle, ngx_exiting, ngx_msec_t};
 
 /// How often the peers are compared with the entries.
 const INTERVAL: Duration = Duration::from_secs(60);
@@ -22,25 +22,16 @@ const INTERVAL: Duration = Duration::from_secs(60);
 /// moment. Short enough that a zone holds the peers of the last hour only.
 const KEEP: Duration = Duration::from_secs(60 * 60);
 
-/// Starts the task in one worker. The worker that replaces it when it dies has
+/// Starts the task in one worker, for `init_process` of the module, which
+/// every process calls. The worker that replaces it when it dies has
 /// the same number, and goes on with the work.
 ///
 /// With `master_process off` the only process does it. nginx calls this once
 /// there, and not again on a reload, so there is never more than one task.
-///
-/// # Safety
-///
-/// For nginx to call, as `init_process` of the module.
-pub unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
-    let in_charge = matches!(ngx_process(), NgxProcess::Worker(0) | NgxProcess::Single);
-    // SAFETY: nginx passes a valid cycle.
-    let zone = unsafe { crate::module::shared_zone_of_cycle(&*cycle) };
-
-    if in_charge && zone.is_some() {
+pub fn start() {
+    if matches!(ngx_process(), NgxProcess::Worker(0) | NgxProcess::Single) {
         spawn(run()).detach();
     }
-
-    Status::NGX_OK.into()
 }
 
 async fn run() {

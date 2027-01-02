@@ -187,4 +187,37 @@ subtest 'a worker started after a reload that failed' => sub {
     stop();
 };
 
+my $code = qr/nginx_vts_status_code_requests_total\{host="a\.test",code="404"\} (\d+)/;
+
+# The codes are classified by the configuration, so changing it empties their
+# counters. nginx goes on with the old configuration when a reload fails, and
+# the counters have to go on with it.
+subtest 'a reload that changes the measured codes, but fails' => sub {
+    start(http => 'vts_zone main 1m; vts_measure_status_codes 200 404;');
+    get('/none') for 1 .. 3;
+
+    reload(http => 'vts_zone main 1m; vts_measure_status_codes 200 404 503;'
+        . ' server { listen 192.0.2.1:80; }');
+    ok(wait_for('the failure', sub { error_log() =~ /bind\(\) to 192\.0\.2\.1:80 failed/ }),
+        'the reload failed');
+
+    my $status = get('/status') // '';
+    is($status =~ $code ? $1 : '', 3, 'the counters are kept');
+
+    reload(http => 'vts_zone main 1m; vts_measure_status_codes 200 404 503;');
+    ok(reloaded(), 'the next reload succeeds');
+    $status = get('/status') // '';
+    is($status =~ $code ? $1 : '', 0, 'and empties them');
+    like($status, qr/host="a\.test",code="503"\} 0/, 'the new code is measured');
+
+    get('/none') for 1 .. 2;
+    kill 'KILL', my $worker = get('/pid');
+    ok(wait_for('a new worker', sub { my $p = get('/pid'); defined $p && $p ne $worker }),
+        'a worker is replaced');
+    $status = get('/status') // '';
+    is($status =~ $code ? $1 : '', 2, 'which keeps them');
+    no_crash('no worker crashed');
+    stop();
+};
+
 done_testing();

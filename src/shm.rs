@@ -549,8 +549,7 @@ impl<'r> SharedZone<'r> {
     /// # Safety
     ///
     /// `zone` must have been initialized by [`vts_init_shm_zone`], which is
-    /// what makes its `data` a `VtsShared`; until then `data` is the main
-    /// configuration.  It must stay mapped for `'r`.
+    /// what makes its `data` a `VtsShared`.  It must stay mapped for `'r`.
     pub unsafe fn from_shm_zone(zone: &'r ngx_shm_zone_t) -> Option<Self> {
         let shared = zone.data.cast::<VtsShared>().as_ref()?;
         Some(Self { zone, shared })
@@ -605,6 +604,17 @@ impl<'r> SharedZone<'r> {
             max_size: self.zone.shm.size as u64,
             free_size: pfree * pagesize,
             used_node: used_node as u64,
+        }
+    }
+
+    /// Empties the status code counters unless they were counted under
+    /// `measure`: they are classified by the codes it measures.
+    pub fn measure_status_codes(self, measure: &MeasureStatusCodes) {
+        let config = measure.fingerprint();
+        let mut maps = self.lock();
+        if maps.status_codes_config != config {
+            maps.status_codes.clear();
+            maps.status_codes_config = config;
         }
     }
 
@@ -912,7 +922,7 @@ where
 
 /// Builds the empty state of a new zone in its slab pool.
 #[cfg(not(test))]
-fn new_shared(pool: &SlabPool, status_codes_config: u64) -> Result<NonNull<VtsShared>, AllocError> {
+fn new_shared(pool: &SlabPool) -> Result<NonNull<VtsShared>, AllocError> {
     let _lock = pool.lock();
     // SAFETY: the mutex is held until this returns, and from then on the maps
     // are reached only through `LockedMaps`, which holds it as well.
@@ -922,7 +932,7 @@ fn new_shared(pool: &SlabPool, status_codes_config: u64) -> Result<NonNull<VtsSh
         upstreams: RbTreeMap::try_new_in(held.clone())?,
         caches: RbTreeMap::try_new_in(held.clone())?,
         status_codes: RbTreeMap::try_new_in(held.clone())?,
-        status_codes_config,
+        status_codes_config: MeasureStatusCodes::Off.fingerprint(),
         full_logged: false,
     };
     let shared = VtsShared {
@@ -936,16 +946,14 @@ fn new_shared(pool: &SlabPool, status_codes_config: u64) -> Result<NonNull<VtsSh
 ///
 /// Called by nginx exactly once per cycle (in the master, before workers
 /// fork).  On reload the slab pool's `data` field still points at the
-/// previous cycle's `VtsShared`, so we hand that pointer on, emptying
-/// the status code counters if `vts_measure_status_codes` changed;
+/// previous cycle's `VtsShared`, so we hand that pointer on;
 /// otherwise we allocate empty `RbTreeMap`s and a fresh `VtsShared`
 /// from the slab pool itself.
 ///
 /// # Safety
 ///
 /// Invoked by nginx via the function pointer stored in `shm_zone->init`.
-/// `shm_zone` is a valid pointer whose `data` is this cycle's `MainConf`,
-/// as `vts_zone` set it; `data` is either NULL on initial start
+/// `shm_zone` is a valid pointer; `data` is either NULL on initial start
 /// or a pointer carried over from the previous cycle (we re-discover the
 /// shared state from the slab pool either way, so we don't need it).
 #[cfg(not(test))]
@@ -964,15 +972,6 @@ pub unsafe extern "C" fn vts_init_shm_zone(
         None => return NGX_ERROR,
     };
 
-    // `vts_zone` left this cycle's main configuration in `data`; it has
-    // been parsed in full by the time zones are initialized.
-    let config = shm_zone_ref
-        .data
-        .cast::<crate::module::MainConf>()
-        .as_ref()
-        .map_or(&MeasureStatusCodes::Off, |mcf| &mcf.measure_status_codes)
-        .fingerprint();
-
     // The slab pool's `data` field lives in the shared memory itself, so
     // it survives a reload as long as nginx reuses the zone (same name,
     // size and tag).  Non-null means a previous cycle already built the
@@ -981,15 +980,9 @@ pub unsafe extern "C" fn vts_init_shm_zone(
     // master does not inherit, so counters start from zero.
     let existing = alloc.as_mut().data as *mut VtsShared;
     if !existing.is_null() {
-        // The counts were classified by the configuration they were made
-        // under; one that measures other codes starts them over.
-        // Workers of the previous cycle are still counting.
-        let mut maps = LockedMaps::new(&alloc, &*existing);
-        if maps.status_codes_config != config {
-            maps.status_codes.clear();
-            maps.status_codes_config = config;
-        }
-        maps.full_logged = false;
+        // Workers of the previous cycle are still counting, and go on with
+        // that if this reload fails, so the counters have to stay.
+        LockedMaps::new(&alloc, &*existing).full_logged = false;
         shm_zone_ref.data = existing as *mut c_void;
         return NGX_OK;
     }
@@ -1001,7 +994,7 @@ pub unsafe extern "C" fn vts_init_shm_zone(
 
     // First time: create empty maps inside the slab pool and store them
     // inside a `VtsShared` allocated from the same pool.
-    let shared_ptr = match new_shared(&alloc, config) {
+    let shared_ptr = match new_shared(&alloc) {
         Ok(p) => p.as_ptr(),
         Err(AllocError) => return NGX_ERROR,
     };
