@@ -39,7 +39,7 @@ __DATA__
 
 
 
-=== TEST 2: upstream bytes are counted in both directions
+=== TEST 2: "in" is the request and "out" the response, as for a server
 --- http_config
     vts_zone main 1m;
 
@@ -55,11 +55,11 @@ __DATA__
     location /up     { proxy_pass http://backend/; }
     location /status { vts_status; }
 --- request eval
-['GET /up', 'GET /status']
+["POST /up\n" . "x" x 5000, 'GET /status']
 --- response_body_like eval
 [
     qr/\Apeer\z/,
-    qr/nginx_vts_upstream_bytes_total\{upstream="backend",backend="127\.0\.0\.1:1985",direction="in"\} [1-9]\d*/,
+    qr/nginx_vts_server_bytes_total\{host="localhost",direction="in"\} 5\d{3}\n.*nginx_vts_server_bytes_total\{host="localhost",direction="out"\} [1-9]\d\d\n.*nginx_vts_upstream_bytes_total\{upstream="backend",backend="127\.0\.0\.1:1985",direction="in"\} 5\d{3}\n.*nginx_vts_upstream_bytes_total\{upstream="backend",backend="127\.0\.0\.1:1985",direction="out"\} [1-9]\d\d\n/s,
 ]
 
 
