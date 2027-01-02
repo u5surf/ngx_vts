@@ -74,6 +74,19 @@ http {
 _EOC_
 close $conf;
 
+# What comes within three seconds, up to $last or to the end.
+sub receive {
+    my ($s, $last) = @_;
+    my ($data, $end) = ('', time + 3);
+    while ((my $left = $end - time) > 0) {
+        vec(my $r = '', fileno($s), 1) = 1;
+        last unless select($r, undef, undef, $left);
+        last unless sysread($s, $data, 65536, length $data);
+        last if defined $last && $data =~ $last;
+    }
+    return $data;
+}
+
 # For a request that is passed on, $respond gets the connection to the origin.
 sub get {
     my ($host, $uri, $respond) = @_;
@@ -82,12 +95,7 @@ sub get {
     print $s "GET $uri HTTP/1.0\r\nHost: $host\r\n\r\n";
     $respond->($origin->accept // return undef) if $respond;
 
-    my ($res, $end) = ('', time + 3);
-    while ((my $left = $end - time) > 0) {
-        vec(my $r = '', fileno($s), 1) = 1;
-        last unless select($r, undef, undef, $left);
-        last unless sysread($s, $res, 65536, length $res);
-    }
+    my $res = receive($s);
     return $res =~ s/\A.*?\r\n\r\n//s ? $res : undef;
 }
 
@@ -115,8 +123,10 @@ open my $clock_file, '+>', "$dir/clock" or die "clock: $!";
 
 sub set_clock {
     my ($ms) = @_;
-    sysseek $clock_file, 0, 0;
-    syswrite $clock_file, pack('q2', 0, $ms);
+    my $record = pack 'q2', 0, $ms;
+    sysseek $clock_file, 0, 0 or die "clock: $!";
+    (syswrite($clock_file, $record) // -1) == length $record
+        or die "clock: not written: $!";
 }
 my $second = 1000 * int time;
 set_clock($second);
@@ -146,9 +156,9 @@ sub request {
     set_clock($start);
     return get($host, '/', sub {
         my ($s) = @_;
-        while (my $line = <$s>) {
-            last if $line eq "\r\n";
-        }
+        # Without an answer nginx makes this a 502, which fails the test.
+        my $headers_end = qr/\r\n\r\n/;
+        return unless receive($s, $headers_end) =~ $headers_end;
         set_clock($end);
         print $s "HTTP/1.0 200 OK\r\n\r\nok";
         close $s;
